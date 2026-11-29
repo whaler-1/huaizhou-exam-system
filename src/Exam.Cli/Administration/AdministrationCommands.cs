@@ -175,7 +175,9 @@ internal static partial class ExamCli
                         var current = await Send<CandidateRosterSnapshot>(HttpMethod.Get, path);
                         var element = input.RootElement.ValueKind == JsonValueKind.Array ? input.RootElement : input.RootElement.GetProperty("rows");
                         var rows = element.Deserialize<RosterImportRow[]>(json) ?? throw new ArgumentException("缺少 rows 数组。");
-                        rows = rows.Select((row, index) => row with { RowNumber = row.RowNumber > 0 ? row.RowNumber : index + 1 }).ToArray();
+                        rows = rows.Select((row, index) => row is null
+                            ? throw new ArgumentException($"名册第 {index + 1} 行为空。")
+                            : row with { RowNumber = row.RowNumber > 0 ? row.RowNumber : index + 1 }).ToArray();
                         return Request(path + "/import", new ImportCandidateRosterRequest(id, Expected(input.RootElement, current.Version), rows));
                     });
                     valid=imported.Applied;result=imported;break;

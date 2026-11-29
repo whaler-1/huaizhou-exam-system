@@ -104,8 +104,7 @@ public sealed class ControlledRecoveryDatabase
         if (!Directory.Exists(_workingRoot) || !File.Exists(_configurationPath))
             throw new IOException("恢复根目录与独立受保护 PostgreSQL 配置必须预先部署。");
         PathBoundary.RejectExistingReparsePoints(_workingRoot, _configurationPath);
-        if (_configurationPath.StartsWith(_workingRoot + Path.DirectorySeparatorChar,
-            OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+        if (PathBoundary.ContainsOrEquals(_workingRoot, _configurationPath))
             throw new IOException("恢复启动配置不能来自恢复工作副本。");
         CheckDeployment();
         RecoveryWorkingCopy working;
@@ -123,6 +122,7 @@ public sealed class ControlledRecoveryDatabase
         }
         if (_host.Status != BusinessServiceStatus.Stopped) throw new IOException("恢复服务未处于可核实停止状态。");
         working = await prepare(token);
+        token.ThrowIfCancellationRequested();
         Bind(working, request);
         if (_host.Status != BusinessServiceStatus.Stopped) throw new IOException("准备期间恢复服务状态改变。");
         if (_archiveRecovery is not null)
@@ -206,9 +206,7 @@ public sealed class ControlledRecoveryDatabase
         {
             if (!File.Exists(label)) throw new IOException("恢复副本缺少实际基础备份标签，不能建立恢复时间线。");
             var marker = Path.Combine(working.WorkingDirectory, "timeline-recovery.json");
-            await using var output = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
-            await JsonSerializer.SerializeAsync(output, working, JsonDefaults.Create(), token);
-            await output.FlushAsync(token); output.Flush(true);
+            await DurableJsonFile.WriteAsync(marker, working, token, overwrite: false);
         }
         // PostgreSQL consumes backup_label and recovery.signal after the first real recovery.
         // A stopped restart must retain that recovered timeline, not request a second recovery.

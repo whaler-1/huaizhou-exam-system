@@ -6,7 +6,7 @@ namespace Exam.Infrastructure.ServiceManagement;
 
 internal static class DurableJsonFile
 {
-    internal static async Task WriteAsync<T>(string path, T value, CancellationToken token)
+    internal static async Task WriteAsync<T>(string path, T value, CancellationToken token, bool overwrite = true)
     {
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
         PathBoundary.RejectExistingReparsePoints(directory, path);
@@ -22,10 +22,10 @@ internal static class DurableJsonFile
             token.ThrowIfCancellationRequested();
             if (OperatingSystem.IsWindows())
             {
-                if (!MoveFileEx(PathBoundary.Win32Path(temporary), PathBoundary.Win32Path(path), 1 | 8))
+                if (!MoveFileEx(PathBoundary.Win32Path(temporary), PathBoundary.Win32Path(path), overwrite ? 1 | 8 : 8))
                     throw new IOException("持久阶段记录替换失败。", Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
             }
-            else File.Move(temporary, path, true);
+            else File.Move(temporary, path, overwrite);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }

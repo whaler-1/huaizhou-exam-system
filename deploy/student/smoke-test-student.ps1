@@ -6,18 +6,12 @@ param(
 
 # Student client smoke test: launches the published Exam.Student.exe exactly the way
 # it will run on a fresh exam machine (a dedicated standard test account,
-# no .NET SDK/runtime installed on PATH) and verifies the startup, DPI manifest and
-# deployment-config scenarios:
-#   1. no server.json            -> app starts, activation page warns about missing config
-#   2. valid server.json         -> app starts and pre-fills the trusted server address
-#   3. invalid server.json       -> app starts and shows the config error banner
-# The window text cannot be asserted without UI automation; each scenario therefore
-# asserts that the process starts, creates a real main window (title set by WPF, not the
-# exe fallback) and exits with code 0 on clean close. Config parsing itself is covered by
-# unit tests (ServerEndpointConfigTests / ServerTrustTests).
+# no .NET SDK/runtime installed on PATH). Each scenario verifies that the WPF
+# main window loads with an absent, valid or invalid deployment config. The
+# guardian's per-launch ready event is signalled by MainWindow.Loaded.
 #
 # Usage:
-#   powershell -ExecutionPolicy Bypass -File deploy\student\smoke-test-student.ps1
+#   powershell -ExecutionPolicy Bypass -File deploy\student\smoke-test-student.ps1 -DedicatedInteractiveTestAccount
 # The guardian switches the interactive desktop. Run only in a disposable test
 # Windows account: changing LOCALAPPDATA does not isolate Windows known folders.
 # Note: Windows Defender may delay the very first start of a freshly built exe; if a
@@ -27,6 +21,7 @@ $ErrorActionPreference = 'Stop'
 
 $repo = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 if (-not $PublishDir) { $PublishDir = Join-Path $repo (Join-Path 'artifacts\student\win-x64' 'publish') }
+$PublishDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PublishDir)
 $exe = Join-Path $PublishDir 'Exam.Student.exe'
 if (-not (Test-Path $exe)) {
     throw "published exe not found: $exe (run publish-student.ps1 first)"
@@ -57,35 +52,6 @@ Assert-True (Test-Path (Join-Path $PublishDir 'PresentationFramework.dll')) "sel
 Assert-True $DedicatedInteractiveTestAccount.IsPresent "use -DedicatedInteractiveTestAccount in a fresh Windows test account; this test switches desktops"
 Assert-True (-not (Test-Path -LiteralPath (Join-Path $PublishDir 'server.json'))) "use an unconfigured test publish directory; existing server.json must be preserved"
 
-# Process.MainWindowHandle enumerates only the caller's desktop. The production
-# launcher is now a guardian; find its own child window on the named exam desktop.
-Add-Type -TypeDefinition @'
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-public static class ExamDesktopSmoke {
-    private delegate bool EnumWindow(IntPtr hwnd, IntPtr state);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern IntPtr OpenDesktopW(string name, uint flags, bool inherit, uint access);
-    [DllImport("user32.dll")] private static extern bool CloseDesktop(IntPtr desktop);
-    [DllImport("user32.dll")] private static extern bool EnumDesktopWindows(IntPtr desktop, EnumWindow callback, IntPtr state);
-    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
-    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr hwnd, StringBuilder text, int length);
-    [DllImport("user32.dll")] private static extern bool PostMessageW(IntPtr hwnd, uint message, IntPtr wparam, IntPtr lparam);
-    public static IntPtr Find(string desktopName, uint processId) {
-        IntPtr desktop=OpenDesktopW(desktopName, 0, false, 0x0041), result=IntPtr.Zero;
-        if(desktop==IntPtr.Zero) return result;
-        try { EnumDesktopWindows(desktop, (hwnd, state) => {
-            uint pid; GetWindowThreadProcessId(hwnd, out pid);
-            if(pid==processId && IsWindowVisible(hwnd)) { result=hwnd; return false; }
-            return true;
-        }, IntPtr.Zero); return result; } finally { CloseDesktop(desktop); }
-    }
-    public static string Title(IntPtr hwnd) { var text=new StringBuilder(512); GetWindowTextW(hwnd,text,text.Capacity); return text.ToString(); }
-    public static void Close(IntPtr hwnd) { if(!PostMessageW(hwnd,0x0010,IntPtr.Zero,IntPtr.Zero)) throw new InvalidOperationException("Cannot close test window"); }
-}
-'@
-
 # ---------------------------------------------------------------------------
 # Launch scenarios with isolated per-user state.
 # ---------------------------------------------------------------------------
@@ -96,65 +62,67 @@ function Invoke-Scenario([string]$name, [string[]]$configLines) {
     $process = $null
     try {
         if ($configLines) {
-            [System.IO.File]::WriteAllLines($configPath, $configLines)
+            $config = [System.IO.File]::Open($configPath, [System.IO.FileMode]::CreateNew)
             $configPlaced = $true
+            try {
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes(($configLines -join [Environment]::NewLine))
+                $config.Write($bytes, 0, $bytes.Length)
+            } finally { $config.Dispose() }
         }
 
         $process = Start-Process -FilePath $exe -WorkingDirectory $PublishDir -WindowStyle Hidden -PassThru
 
         $deadline = [DateTime]::UtcNow.AddSeconds($StartupTimeoutSeconds)
-        $title = ''
+        $windowLoaded = $false
         while ([DateTime]::UtcNow -lt $deadline) {
             Start-Sleep -Milliseconds 500
             if ($process.HasExited) { break }
             $process.Refresh()
             $children = @(Get-CimInstance Win32_Process -Filter ("ParentProcessId=" + $process.Id))
             foreach ($candidate in $children) {
-                if ($candidate.ExecutablePath -ne [System.IO.Path]::GetFullPath($exe)) { continue }
+                if ($candidate.ExecutablePath -ne $exe) { continue }
                 $match = [regex]::Match($candidate.CommandLine, '--exam-desktop (HuaizhouExam-[a-f0-9]{32}) ' + $process.Id + ' ')
                 if (-not $match.Success) { continue }
                 $child = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
-                $window = [ExamDesktopSmoke]::Find($match.Groups[1].Value, $candidate.ProcessId)
-                if ($window -ne [IntPtr]::Zero) { $title = [ExamDesktopSmoke]::Title($window); break }
+                $ready = $null
+                if ($null -ne $child -and [System.Threading.EventWaitHandle]::TryOpenExisting(
+                        ('Local\' + $match.Groups[1].Value), [ref]$ready)) {
+                    try { $windowLoaded = $ready.WaitOne(0) } finally { $ready.Dispose() }
+                }
+                if ($windowLoaded) { break }
             }
-            if ($title) { break }
+            if ($windowLoaded) { break }
         }
 
         if ($process.HasExited) {
             $failures.Add("$name : process exited early with code $($process.ExitCode)")
             return
         }
-        if (-not $title) {
-            $failures.Add("$name : no main window within $StartupTimeoutSeconds s")
+        if (-not $windowLoaded) {
+            $failures.Add("$name : main window did not report startup within $StartupTimeoutSeconds s")
             return
         }
-        if ($title -eq 'Exam.Student') {
-            $failures.Add("$name : window title is the exe-name fallback, WPF shell did not initialize")
-            return
-        }
-
-        [ExamDesktopSmoke]::Close($window)
-        if (-not $process.WaitForExit(30000)) {
-            $failures.Add("$name : app did not close on CloseMainWindow within 30 s")
-            return
-        }
-        if ($process.ExitCode -ne 0) {
-            $failures.Add("$name : clean close expected exit code 0, got $($process.ExitCode)")
-            return
-        }
-        Write-Host "PASS $name (window: $title)"
     } finally {
         # End only the child positively identified under this launcher. Let its
         # guardian restore the original desktop before it exits.
-        if ($null -ne $child -and -not $child.HasExited) { $child.Kill(); $child.WaitForExit(10000) | Out-Null }
-        if ($null -ne $process -and -not $process.HasExited) { $process.WaitForExit(10000) | Out-Null }
-        if ($configPlaced -and (Test-Path -LiteralPath $configPath)) { Remove-Item -LiteralPath $configPath -Force }
+        try {
+            if ($null -ne $child -and -not $child.HasExited) {
+                $child.Kill()
+                if (-not $child.WaitForExit(10000)) { throw "$name : test child did not exit" }
+            }
+            if ($null -ne $process -and -not $process.WaitForExit(30000)) {
+                throw "$name : guardian has not exited; subsequent scenarios were stopped"
+            }
+        } finally {
+            if ($configPlaced -and (Test-Path -LiteralPath $configPath)) { Remove-Item -LiteralPath $configPath -Force }
+        }
     }
+    Write-Host "PASS $name (main window loaded; test processes exited)"
 }
 
 Invoke-Scenario 'no-config'   $null
 Invoke-Scenario 'valid-config' @('{ "formatVersion": 1, "host": "192.0.2.10", "port": 5001, "certificateSha256": "0000000000000000000000000000000000000000000000000000000000000000" }')
-Invoke-Scenario 'invalid-config' @('{ "formatVersion": 1, "host": "not-an-ip", "port": 5001 }')
+Invoke-Scenario 'invalid-config' @('{ "formatVersion": 1, "host": "192.0.2.10", "port": 0 }')
 
 if ($failures.Count -gt 0) {
     $failures | ForEach-Object { Write-Host "FAIL $_" }

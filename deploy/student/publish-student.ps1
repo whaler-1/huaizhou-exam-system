@@ -128,5 +128,5 @@ Compress-Archive -Path (Join-Path $publishDir '*') -DestinationPath $zipPath
 
 Write-Host "publish folder: $publishDir"
 Write-Host "zip archive   : $zipPath"
-Write-Host "smoke test    : powershell -ExecutionPolicy Bypass -File deploy\student\smoke-test-student.ps1"
+Write-Host ('smoke test    : powershell -ExecutionPolicy Bypass -File "{0}" -PublishDir "{1}" -DedicatedInteractiveTestAccount' -f (Join-Path $PSScriptRoot 'smoke-test-student.ps1'), $publishDir)
 exit 0

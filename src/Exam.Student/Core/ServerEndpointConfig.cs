@@ -32,17 +32,14 @@ public sealed record ServerEndpointConfig(string Host, int Port, string? Certifi
         }
 
         var path = Path.Combine(directory, FileName);
-        if (!File.Exists(path))
-        {
-            return (null, null);
-        }
-
         string json;
         try
         {
             json = File.ReadAllText(path);
         }
-        catch (IOException error)
+        catch (FileNotFoundException) { return (null, null); }
+        catch (DirectoryNotFoundException) { return (null, null); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return (null, new LoadError($"无法读取 {FileName}：{error.Message}"));
         }

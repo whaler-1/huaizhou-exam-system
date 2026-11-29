@@ -9,14 +9,18 @@ namespace Exam.Admin.Services;
 public sealed class PendingBusinessMutationStore(string directory)
 {
     public sealed record Mutation(string ServerId, string Actor, string Method, string Path, string BodyHash,
-        string RequestId, long Epoch);
+        string RequestId, long Epoch)
+    {
+        public long? TargetVersion { get; init; }
+    }
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Exam.Admin.BusinessRequests.v1");
     private readonly string _root = Path.GetFullPath(directory);
     private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     private string Scope(string server, string actor) => Path.Combine(_root, Hash(server + "\0" + actor));
     private static string Key(string method, string path, string body) => Hash(method + "\0" + path + "\0" + body);
 
-    public Mutation GetOrCreate(string server, string actor, long epoch, string method, string path, string body)
+    public Mutation GetOrCreate(string server, string actor, long epoch, string method, string path, string body,
+        string? requestId = null, long? targetVersion = null)
     {
         var bodyHash = Hash(body);
         var scope = Scope(server, actor);
@@ -34,7 +38,8 @@ public sealed class PendingBusinessMutationStore(string directory)
         }
         if (Directory.EnumerateFiles(scope, "*.pending").Take(128).Count() >= 128)
             throw new InvalidOperationException("未确认的写操作过多，请先核对原请求。");
-        var created = new Mutation(server, actor, method, path, bodyHash, Guid.NewGuid().ToString("N"), epoch);
+        var created = new Mutation(server, actor, method, path, bodyHash, requestId ?? Guid.NewGuid().ToString("N"), epoch)
+        { TargetVersion = targetVersion };
         Write(file, created);
         return created;
     }

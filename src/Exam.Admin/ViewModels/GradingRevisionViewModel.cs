@@ -196,7 +196,9 @@ public sealed class GradingRevisionViewModel : BindableBase, IDisposable
     {
         ++_context; _cancellation?.Cancel();
         InvalidatePreview(); Questions.Clear(); PackagePath = string.Empty; _publishedVersion = 0; _completed = false;
-        if (_pending?.Request.ExamId == ExamId) foreach (var q in _pending.Preview) Questions.Add(q);
+        var currentPreview = _pending?.Request.ExamId == ExamId ? _pending : null;
+        SetProperty(ref _reason, currentPreview?.Request.Reason ?? string.Empty, nameof(Reason));
+        if (currentPreview is not null) foreach (var q in currentPreview.Preview) Questions.Add(q);
         PublishedText = "尚未发布规则修订。"; RecalculationText = "尚未核对重算状态。";
         ++_historyRead; History.Clear();
         HistoryStatus = string.IsNullOrWhiteSpace(ExamId) ? "请选择考试以查看版本记录。" : "正在读取版本记录…";
@@ -222,7 +224,13 @@ public sealed class GradingRevisionViewModel : BindableBase, IDisposable
         catch (Exception)
         { if (Current(context) && read == _historyRead) HistoryStatus = "版本记录读取失败，请稍后刷新。"; }
     }
-    private void ConnectionChanged(object? sender, EventArgs e) => ResetContext();
+    private void ConnectionChanged(object? sender, EventArgs e)
+    {
+        _pending?.Dispose();
+        _pending = null;
+        if (ExamId.Length == 0) ResetContext();
+        else ExamId = string.Empty;
+    }
     internal void InvalidateForArchiveReplacement(string examId)
     {
         if (_pending?.Request.ExamId == examId) { _pending.Dispose(); _pending = null; }

@@ -11,6 +11,13 @@ internal static class PathBoundary
             ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
     }
 
+    internal static bool ContainsOrEquals(string root, string path)
+    {
+        var relative = Path.GetRelativePath(root, path);
+        return !Path.IsPathFullyQualified(relative) && relative != ".." &&
+            !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
+    }
+
     public static string ResolveWithinRoot(string root, string requested, string errorMessage)
     {
         var fullRoot = Path.GetFullPath(root);

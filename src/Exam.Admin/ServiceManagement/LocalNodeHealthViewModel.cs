@@ -36,7 +36,11 @@ public sealed partial class ServiceManagementViewModel
                         var reply = await connection.LocalHighAvailabilityAsync(deadline.Token).WaitAsync(deadline.Token);
                         if (!Current()) return;
                         if (reply.StatusCode == HttpStatusCode.NotImplemented)
-                        { _localNodeHealth.TryRemove(target.Key, out _); UpdateDisplayedNodes(); return; }
+                        {
+                            _localNodeHealth.TryRemove(target.Key, out _);
+                            UpdateDisplayedNodes(); UpdateCommands();
+                            return;
+                        }
                         if (reply.IsUnauthorized || reply.Envelope.Error is not null || reply.Envelope.Result is not { } status ||
                             reply.Envelope.ServerId != target.ServerId || reply.Envelope.NodeId != target.NodeId)
                         {
@@ -72,14 +76,15 @@ public sealed partial class ServiceManagementViewModel
     {
         var prior = _localNodeHealth.GetValueOrDefault(target.Key);
         if (prior is not null && prior.State.ObservedAt != default)
-        {
             _localNodeHealth[target.Key] = prior with { Unavailable = true, AuthenticationRequired = authenticationRequired };
-            UpdateDisplayedNodes(); return;
+        else
+        {
+            var role = _displayState?.Nodes.GetValueOrDefault(target.NodeId)?.Role ?? DeploymentNodeRole.Standby;
+            _localNodeHealth[target.Key] = new(new(target.NodeId, role, false, role != DeploymentNodeRole.Primary,
+                long.MaxValue, false, false, default), prior?.Epoch ?? _displayState?.ServerEpoch ?? 0, authenticationRequired, true);
         }
-        var role = _displayState?.Nodes.GetValueOrDefault(target.NodeId)?.Role ?? DeploymentNodeRole.Standby;
-        _localNodeHealth[target.Key] = new(new(target.NodeId, role, false, role != DeploymentNodeRole.Primary,
-            long.MaxValue, false, false, default), prior?.Epoch ?? _displayState?.ServerEpoch ?? 0, authenticationRequired, true);
         UpdateDisplayedNodes();
+        UpdateCommands();
     }
 
     private LocalNodeObservation? LocalObservation(string nodeId)

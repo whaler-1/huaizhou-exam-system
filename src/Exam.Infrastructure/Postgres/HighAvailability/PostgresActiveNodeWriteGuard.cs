@@ -1,3 +1,4 @@
+using System.Data;
 using Exam.Contracts.Commands;
 using Npgsql;
 
@@ -10,40 +11,55 @@ namespace Exam.Infrastructure.Postgres.HighAvailability;
 /// </summary>
 public sealed class PostgresActiveNodeWriteGuard(ServerNodeEnvelope identity, bool allowUninitializedState = false, Func<bool>? isFenced = null)
 {
-    public async ValueTask<NpgsqlTransaction> BeginAsync(NpgsqlConnection connection,
-        CancellationToken cancellationToken = default)
+    public ValueTask<NpgsqlTransaction> BeginAsync(NpgsqlConnection connection, CancellationToken cancellationToken = default) =>
+        BeginCoreAsync(connection, readOnly: false, cancellationToken);
+
+    /// <summary>在同一只读快照中核对节点身份和读取业务数据。</summary>
+    public ValueTask<NpgsqlTransaction> BeginReadAsync(NpgsqlConnection connection, CancellationToken cancellationToken = default) =>
+        BeginCoreAsync(connection, readOnly: true, cancellationToken);
+
+    private async ValueTask<NpgsqlTransaction> BeginCoreAsync(NpgsqlConnection connection, bool readOnly,
+        CancellationToken cancellationToken)
     {
-        if (isFenced?.Invoke() == true) throw new InvalidOperationException("旧节点已隔离，禁止业务写入。");
-        var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        if (isFenced?.Invoke() == true) throw new InvalidOperationException("旧节点已隔离。");
+        var transaction = readOnly
+            ? await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
+            : await connection.BeginTransactionAsync(cancellationToken);
         try
         {
+            if (readOnly)
+            {
+                await using var setReadOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY;", connection, transaction);
+                await setReadOnly.ExecuteNonQueryAsync(cancellationToken);
+            }
             await using (var writable = new NpgsqlCommand(
-                             "SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off';",
+                             readOnly ? "SELECT NOT pg_is_in_recovery();" :
+                                 "SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off';",
                              connection, transaction))
             {
                 if ((bool)(await writable.ExecuteScalarAsync(cancellationToken) ?? false) is false)
-                    throw new InvalidOperationException("当前 PostgreSQL 处于备库或只读状态，禁止计分写入。");
+                    throw new InvalidOperationException(readOnly ? "当前 PostgreSQL 处于备库状态。" : "当前 PostgreSQL 处于备库或只读状态，禁止计分写入。");
             }
 
-            await using var command = new NpgsqlCommand("""
+            const string readAuthority = """
                 SELECT active_node_id, server_epoch
                   FROM exam.server_state
                  WHERE server_id = @server_id
-                   FOR SHARE;
-                """, connection, transaction);
+                """;
+            await using var command = new NpgsqlCommand(readOnly ? readAuthority : readAuthority + " FOR SHARE", connection, transaction);
             command.Parameters.AddWithValue("server_id", identity.ServerId);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
             {
                 if (!allowUninitializedState)
-                    throw new InvalidOperationException("未建立权威主备状态，禁止计分写入。");
+                    throw new InvalidOperationException("未建立权威主备状态。");
             }
             else if (!string.Equals(reader.GetString(0), identity.NodeId, StringComparison.Ordinal) ||
                      reader.GetInt64(1) != identity.ServerEpoch)
             {
-                throw new InvalidOperationException("当前节点或服务代次已失效，禁止计分写入。");
+                throw new InvalidOperationException("当前节点或服务代次已失效。");
             }
-            if (isFenced?.Invoke() == true) throw new InvalidOperationException("旧节点已隔离，禁止业务写入。");
+            if (isFenced?.Invoke() == true) throw new InvalidOperationException("旧节点已隔离。");
             return transaction;
         }
         catch

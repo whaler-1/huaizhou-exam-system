@@ -26,6 +26,8 @@ public partial class LoginPage : UserControl
             if (active is not null) HostInput.Text = active.AbsoluteUri;
             else if (saved is not null) HostInput.Text = new UriBuilder(Uri.UriSchemeHttps, saved.Host, saved.Port).Uri.AbsoluteUri;
             else if (App.ServerConfig is { } config) HostInput.Text = new UriBuilder(Uri.UriSchemeHttps, config.Host, config.Port).Uri.AbsoluteUri;
+            if (App.ServerConfigError is { } configError)
+                StudentMessages.ShowWithDetail(ErrorBanner, "本机服务器配置无效，请联系监考人员核对。也可手动填写服务器地址。", configError.Message);
         }
         catch (DeviceStoreException) { ErrorBanner.Show("本机连接记录无法读取，请联系监考人员核对；原记录已保留。"); }
     }
@@ -35,7 +37,7 @@ public partial class LoginPage : UserControl
         if (_requesting || Window.GetWindow(this) is not { } window) return;
         _requesting = true;
         try { await StudentExitDialog.ShowSystemExitAsync(window, App.Services.Session); }
-        catch (InvalidOperationException error) { ErrorBanner.Show(error.Message); }
+        catch (InvalidOperationException error) { StudentMessages.ShowWithDetail(ErrorBanner, error.Message, null); }
         finally { _requesting = false; OnInputChanged(null, EventArgs.Empty); }
     }
 
@@ -59,6 +61,7 @@ public partial class LoginPage : UserControl
             return;
         }
 
+        ErrorBanner.ToolTip = null;
         Uri address;
         try { address = StudentLoginWorkflow.ParseServerAddress(HostInput.Text); }
         catch (ArgumentException error) { ErrorBanner.Show(error.Message); return; }

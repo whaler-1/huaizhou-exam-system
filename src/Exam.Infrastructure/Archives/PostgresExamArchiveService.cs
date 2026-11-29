@@ -102,7 +102,8 @@ public sealed class PostgresExamArchiveService(NpgsqlDataSource dataSource, Port
         Validate(document);
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         return new(ExamArchiveFormat.Version, document.Manifest.SourceExamId, document.Manifest.ExamName,
-            document.Manifest.ExportedAt, await ConflictsAsync(connection, null, document.Manifest.OriginExamId, ct));
+            document.Manifest.ExportedAt, await ConflictsAsync(connection, null, document.Manifest.OriginExamId, ct))
+        { ArchiveId = document.Manifest.ArchiveId };
     }
 
     public async Task<ExamArchiveImportResult> ImportAsync(ExamArchiveDocument document, ExamArchiveImportRequest request, string actor, CancellationToken ct = default)

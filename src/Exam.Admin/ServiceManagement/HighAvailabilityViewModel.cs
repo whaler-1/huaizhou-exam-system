@@ -196,6 +196,7 @@ public sealed partial class ServiceManagementViewModel
             var takeoverTarget = ConfiguredManagementTargets.FirstOrDefault(value => value.NodeId == HighAvailabilityTarget.Trim());
             return takeoverTarget is not null && SelectedNode is { IsPlaceholder: false } selected &&
                 selected.NodeId == takeoverTarget.NodeId && CurrentActiveNodeId != takeoverTarget.NodeId &&
+                selected.Role is "备机" or "角色待核实" &&
                 LocalObservation(takeoverTarget.NodeId) is { AuthenticationRequired: false, Unavailable: false,
                     State: { Role: DeploymentNodeRole.Standby, Reachable: true, DatabaseInRecovery: true } node } local &&
                 local.Epoch >= ReadKnownServerEpoch(takeoverTarget) &&

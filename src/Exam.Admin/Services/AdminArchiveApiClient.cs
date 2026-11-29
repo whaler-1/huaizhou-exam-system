@@ -56,6 +56,34 @@ public sealed partial class AdminApiClient
         return SendArchiveAsync<ExamArchiveImportResult>("import", archive, decision, requestId, token);
     }
 
+    internal async Task<ExamArchiveImportResult> ImportExamArchiveAsync(Stream archive, ArchiveImportDecision decision,
+        string requestId, CancellationToken token, ExamArchivePreview preview)
+    {
+        // A new preview can observe a version advanced by the previous import itself. Retry the
+        // saved request and original precondition until the server acknowledges or rejects it.
+        var identity = JsonSerializer.Serialize(new { preview.ArchiveId, preview.SourceExamId, preview.ExportedAt,
+            decision.Choice, Target = decision.Target?.ExamId }, _json);
+        var pending = _mutations.GetOrCreate(_serverId!, _operatorId.ToUpperInvariant(), _serverEpoch, "POST",
+            "api/v1/exam-archives/import", identity, requestId, decision.Target?.Version);
+        if (decision.Target is { } target && pending.TargetVersion is { } originalVersion)
+            decision = decision with { Target = target with { Version = originalVersion } };
+        try
+        {
+            var result = await ImportExamArchiveAsync(archive, decision, pending.RequestId, token);
+            if (result.Skipped != (decision.Choice == ArchiveImportChoice.Skip) || result.Imported == result.Skipped ||
+                string.IsNullOrWhiteSpace(result.ExamId) || decision.Target is { } chosen && chosen.ExamId != result.ExamId)
+                throw new InvalidDataException("导入回执与选定操作不一致。");
+            _mutations.Complete(pending);
+            return result;
+        }
+        catch (AdminApiException error) when (error is { StatusCode: HttpStatusCode.Conflict, Code: "VERSION_CONFLICT" }
+            or { StatusCode: HttpStatusCode.BadRequest, Code: ErrorCodes.InvalidInput })
+        {
+            _mutations.Complete(pending);
+            throw;
+        }
+    }
+
     private async Task<T> SendArchiveAsync<T>(string action, Stream archive, ArchiveImportDecision? decision,
         string? requestId, CancellationToken token) where T : class
     {

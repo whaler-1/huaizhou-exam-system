@@ -84,7 +84,7 @@ public sealed class ExamArchiveService(AdminApiClient api) : IExamArchiveService
         {
             if (generation != api.Generation) throw new OperationCanceledException("考务会话已切换，请重新选择目录。");
             stream.Position = 0;
-            return api.ImportExamArchiveAsync(stream, decision, requestId, token);
+            return api.ImportExamArchiveAsync(stream, decision, requestId, token, preview);
         }
         public void Dispose() => stream.Dispose();
     }
