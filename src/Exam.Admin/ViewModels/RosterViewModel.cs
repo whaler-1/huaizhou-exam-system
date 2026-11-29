@@ -231,9 +231,16 @@ public sealed class RosterViewModel : BindableBase, IDisposable
             _pendingPreview = _workbooks.ReadPreview(path, Entries);
             PreviewRows.Clear();
             foreach (var row in _pendingPreview.Rows) PreviewRows.Add(row);
-            Status = _pendingPreview.HasErrors ? "预览含错误或冲突，修正后重新选择文件；整批不会部分导入。"
-                : _api is null ? "文件预览通过；尚未连接服务器和读取考试名册，不能确认导入。"
-                : $"预览通过：新增 {_pendingPreview.NewCount} 条，完全重复 {_pendingPreview.DuplicateCount} 条；确认后由服务器再次整体校验并保存。";
+            if (_pendingPreview.HasErrors)
+                Status = "预览含错误或冲突，修正后重新选择文件；整批不会部分导入。";
+            else if (_pendingPreview.Rows.Count == 0)
+                Status = "名册中没有考生记录，请填写后重新选择文件。";
+            else if (_pendingPreview.NewCount == 0)
+                Status = $"预览通过：完全重复 {_pendingPreview.DuplicateCount} 条，无需再次导入。";
+            else if (_api is null)
+                Status = "文件预览通过；尚未连接服务器和读取考试名册，不能确认导入。";
+            else
+                Status = $"预览通过：新增 {_pendingPreview.NewCount} 条，完全重复 {_pendingPreview.DuplicateCount} 条；确认后由服务器再次整体校验并保存。";
         }
         catch (Exception error) { InvalidatePreview(); Status = "读取失败：" + FriendlyErrors.Describe(error); }
         NotifyCommands();
