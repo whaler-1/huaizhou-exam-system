@@ -65,11 +65,9 @@ public sealed class PostgresBackupCoordinator(
         PathBoundary.RejectExistingReparsePoints(workingRoot, workingRoot);
         foreach (var other in new[] { options.AllowedBackupRoot, options.RestoreStagingRoot,
             options.VersionedResourcesDirectory, options.ProtectedConfigurationDirectory })
-            if (ContainsOrEquals(workingRoot, other) || ContainsOrEquals(other, workingRoot))
+            if (PathBoundary.ContainsOrEquals(workingRoot, other) || PathBoundary.ContainsOrEquals(other, workingRoot))
                 throw new InvalidOperationException("恢复工作目录不能覆盖或包含备份、暂存或原材料目录。");
         var working = ResolveChild(workingRoot, "slot");
-        if (Path.GetDirectoryName(working) != workingRoot)
-            throw new ArgumentException("备份标识必须为单个目录名。");
         var lockPath = Path.Combine(workingRoot, ".recovery-copy.lock");
         PathBoundary.RejectExistingReparsePoints(workingRoot, lockPath);
         await using var guard = new FileStream(lockPath,
@@ -394,7 +392,7 @@ public sealed class PostgresBackupCoordinator(
             PathBoundary.RejectExistingReparsePoints(roots[left], roots[left]);
             for (var right = left + 1; right < roots.Length; right++)
             {
-                if (ContainsOrEquals(roots[left], roots[right]) || ContainsOrEquals(roots[right], roots[left]))
+                if (PathBoundary.ContainsOrEquals(roots[left], roots[right]) || PathBoundary.ContainsOrEquals(roots[right], roots[left]))
                 {
                     throw new InvalidOperationException("备份根目录、恢复暂存目录、资源目录和受保护配置目录不得相同或互相包含。");
                 }
@@ -881,14 +879,6 @@ public sealed class PostgresBackupCoordinator(
         }
 
         return ResolveWithinRoot(parent, Path.Combine(parent, child));
-    }
-
-    private static bool ContainsOrEquals(string parent, string child)
-    {
-        var relative = Path.GetRelativePath(parent, child);
-        return relative == "." ||
-               (!Path.IsPathFullyQualified(relative) && relative != ".." &&
-                !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal));
     }
 
     private static string NormalizeRelative(string relative) =>

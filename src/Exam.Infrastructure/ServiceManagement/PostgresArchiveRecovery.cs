@@ -222,7 +222,7 @@ public sealed class PostgresArchiveRecovery(PostgresArchiveRecoveryOptions optio
         if (plan is not null && !SameBinding(plan, binding))
             throw new IOException("已绑定归档证据发生变化，禁止替换或重放。");
         // Persist the immutable intent before any WAL copy; interrupted preparation cannot change target on retry.
-        if (plan is null) await WriteNewAsync(planPath, JsonSerializer.SerializeToUtf8Bytes(binding, Json), token);
+        if (plan is null) await DurableJsonFile.WriteAsync(planPath, binding, token, overwrite: false);
         foreach (var file in files)
         {
             var destination = Child(walDirectory, file.Name);
@@ -252,15 +252,10 @@ public sealed class PostgresArchiveRecovery(PostgresArchiveRecoveryOptions optio
         }
         if (previous is not null) return;
         token.ThrowIfCancellationRequested();
-        await WriteNewAsync(signal, [], token);
+        using (var flag = new FileStream(signal, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            flag.Flush(true);
         // Failure after signal creation is deliberately ambiguous and cannot silently recreate/overwrite the slot.
-        await WriteNewAsync(marker, JsonSerializer.SerializeToUtf8Bytes(binding, Json), token);
-    }
-
-    private static async Task WriteNewAsync(string path, byte[] bytes, CancellationToken token)
-    {
-        await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough);
-        await output.WriteAsync(bytes, token); await output.FlushAsync(token); output.Flush(true);
+        await DurableJsonFile.WriteAsync(marker, binding, token, overwrite: false);
     }
 
     private async Task<uint> SegmentSizeAsync(string path, CancellationToken token)

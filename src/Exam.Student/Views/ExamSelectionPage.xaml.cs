@@ -24,6 +24,7 @@ public partial class ExamSelectionPage : UserControl
     private readonly IStudentApi _overviewApi;
     private readonly CancellationTokenSource _lifetime = new();
     private int _refreshCountdown;
+    private const string ListUnavailable = "考试列表获取失败，请检查连接后重试。";
 
     public ExamSelectionPage(MainWindow.Navigation navigation, IStudentApi? overviewApi = null)
     {
@@ -87,6 +88,7 @@ public partial class ExamSelectionPage : UserControl
 
             var overviews = await _overviewApi.GetExamOverviewsAsync(session.SessionId, _lifetime.Token);
             if (_lifetime.IsCancellationRequested || !ReferenceEquals(session, App.Services.Session.LoginResult)) return;
+            if (EntryBanner.Message == ListUnavailable) EntryBanner.Hide();
             var enrolled = session.ExamIds;
             _rows.Clear();
             foreach (var exam in overviews)
@@ -102,7 +104,7 @@ public partial class ExamSelectionPage : UserControl
         catch (Exception error) when (error is HttpRequestException or OperationCanceledException or InvalidOperationException or TimeoutException)
         {
             if (!background && !_lifetime.IsCancellationRequested)
-                EntryBanner.Show("考试列表获取失败，请检查连接后重试。");
+                EntryBanner.Show(ListUnavailable);
         }
         finally
         {
@@ -165,7 +167,11 @@ public partial class ExamSelectionPage : UserControl
             Overview = exam;
             ExamId = exam.ExamId;
             Name = exam.Name;
-            TimeText = $"{exam.ScheduledStart:yyyy-MM-dd HH:mm} — {exam.ScheduledEnd:HH:mm}";
+            var start = exam.ScheduledStart.ToLocalTime();
+            var end = exam.ScheduledEnd.ToLocalTime();
+            TimeText = start.Date == end.Date
+                ? $"{start:yyyy-MM-dd HH:mm} — {end:HH:mm}"
+                : $"{start:yyyy-MM-dd HH:mm} — {end:yyyy-MM-dd HH:mm}";
             SubjectsText = exam.Subjects.Count == 0
                 ? string.Empty
                 : $"科目：{string.Join("、", exam.Subjects)}";

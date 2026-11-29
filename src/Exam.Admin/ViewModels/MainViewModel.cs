@@ -174,6 +174,7 @@ public sealed class MainViewModel : BindableBase, IDisposable
         // 收齐提醒不依赖监测页是否打开：更换服务器时必须清掉考试上下文，
         // 否则会拿上一台服务器的旧考试继续轮询并弹出无关的收齐提醒。
         Monitoring.ExamId = string.Empty;
+        Reports.ExamId = string.Empty;
         Reports.ExamName = string.Empty;
         SelectedPage = HomePage;
     }

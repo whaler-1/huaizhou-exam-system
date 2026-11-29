@@ -11,7 +11,10 @@ public static class ExamArchiveFormat
 
 public sealed record ExamArchiveConflict(string ExamId, string ExamName, long Version);
 public sealed record ExamArchivePreview(int FormatVersion, string SourceExamId, string ExamName,
-    DateTimeOffset ExportedAt, IReadOnlyList<ExamArchiveConflict> Conflicts);
+    DateTimeOffset ExportedAt, IReadOnlyList<ExamArchiveConflict> Conflicts)
+{
+    public string? ArchiveId { get; init; }
+}
 public sealed record ExamArchiveImportRequest(string RequestId, string Mode,
     string? ExpectedTargetExamId = null, long? ExpectedTargetVersion = null);
 public sealed record ExamArchiveImportResult(string ExamId, string ExamName, bool Imported, bool Skipped);

@@ -25,20 +25,8 @@ public sealed class PostgresReportSource(NpgsqlDataSource dataSource, PostgresAc
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(examId);
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-        await using var transaction = await writeGuard.BeginAsync(connection, cancellationToken);
-        // Lock version/roster changes only for this short read. The unchanged row
-        // update produces WAL: COMMIT fences every visible submission/grade under
-        // the configured synchronous durability policy. No calculation holds locks.
-        foreach (var sql in new[]
-        {
-            "UPDATE exam.version_state SET updated_at = updated_at WHERE exam_id = $1;",
-            "SELECT roster_version FROM exam.actual_roster_versions WHERE exam_id = $1 FOR SHARE;"
-        })
-        {
-            await using var fence = new NpgsqlCommand(sql, connection, transaction);
-            fence.Parameters.Add(new Npgsql.NpgsqlParameter { Value=examId });
-            await fence.ExecuteNonQueryAsync(cancellationToken);
-        }
+        // Authority, roster, grades and revisions come from the same committed snapshot.
+        await using var transaction = await writeGuard.BeginReadAsync(connection, cancellationToken);
         string lifecycle, stateJson, membersJson;
         string? rulesJson;
         long paperVersion, gradingVersion, rosterVersion, revision;
@@ -76,7 +64,6 @@ public sealed class PostgresReportSource(NpgsqlDataSource dataSource, PostgresAc
             revision = reader.GetInt64(3); rosterVersion = reader.GetInt64(4); stateJson = reader.GetString(5);
             rulesJson = reader.IsDBNull(6) ? null : reader.GetString(6); membersJson = reader.GetString(7);
         }
-        // A failed/cancelled durability fence never yields a published snapshot.
         await transaction.CommitAsync(cancellationToken);
         var members = JsonSerializer.Deserialize<SourceMember[]>(membersJson, Json) ?? [];
         var missing = members.Where(member => member.SubmissionId is null || member.ReceiptId is null)

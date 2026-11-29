@@ -4,7 +4,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Exam.Contracts.Common;
 using Exam.Contracts.Reporting;
-using Exam.Domain.Importing;
 using Exam.Domain.Scoring;
 
 namespace Exam.Domain.Reporting;
@@ -37,7 +36,8 @@ public static class ReportJson
     }
     public static ExactRational Parse(string text)
     {
-        if (ScoreConstantRules.TryParse(text, out var value)) return value;
+        ArgumentNullException.ThrowIfNull(text);
+        if (ExactRational.TryParseFiniteDecimal(text, out var value)) return value;
         var parts = text.Split('/');
         if (parts.Length == 2 && BigInteger.TryParse(parts[0], NumberStyles.AllowLeadingSign,
                 CultureInfo.InvariantCulture, out var numerator) &&

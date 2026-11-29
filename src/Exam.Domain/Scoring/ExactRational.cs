@@ -45,6 +45,29 @@ public sealed record ExactRational
 
     public static ExactRational FromInteger(BigInteger value) => Create(value, BigInteger.One);
 
+    public static bool TryParseFiniteDecimal(string? text, out ExactRational value)
+    {
+        value = Zero;
+        if (string.IsNullOrEmpty(text)) return false;
+        var unsigned = text.AsSpan(text[0] is '+' or '-' ? 1 : 0);
+        var dot = unsigned.IndexOf('.');
+        var integer = dot < 0 ? unsigned : unsigned[..dot];
+        var fraction = dot < 0 ? ReadOnlySpan<char>.Empty : unsigned[(dot + 1)..];
+        if (integer.IsEmpty || integer.ContainsAnyExceptInRange('0', '9') ||
+            dot >= 0 && (fraction.IsEmpty || fraction.ContainsAnyExceptInRange('0', '9')))
+            return false;
+
+        var numerator = BigInteger.Parse(integer, NumberStyles.None, CultureInfo.InvariantCulture);
+        var denominator = BigInteger.One;
+        if (!fraction.IsEmpty)
+        {
+            denominator = BigInteger.Pow(10, fraction.Length);
+            numerator = numerator * denominator + BigInteger.Parse(fraction, NumberStyles.None, CultureInfo.InvariantCulture);
+        }
+        value = Create(text[0] == '-' ? -numerator : numerator, denominator);
+        return true;
+    }
+
     public bool IsZero => Numerator.IsZero;
 
     public bool IsNegative => Numerator.Sign < 0;
