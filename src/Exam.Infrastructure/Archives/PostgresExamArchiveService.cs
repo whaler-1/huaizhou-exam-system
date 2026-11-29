@@ -110,13 +110,18 @@ public sealed class PostgresExamArchiveService(NpgsqlDataSource dataSource, Port
         Validate(document);
         if (string.IsNullOrWhiteSpace(request.RequestId) || request.RequestId.Length > 128 || string.IsNullOrWhiteSpace(actor) ||
             request.Mode is not ("copy" or "overwrite" or "skip")) throw new InvalidDataException("考试归档导入请求无效。");
-        if (request.Mode == "skip") return new(document.Manifest.SourceExamId, document.Manifest.ExamName, false, true);
         var sourceId = document.Manifest.SourceExamId;
         await using var connection = await dataSource.OpenConnectionAsync(ct);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, ct);
         await ExecuteAsync(connection, transaction, "SELECT pg_advisory_xact_lock(hashtextextended(@key,0))", ct, ("key", "exam-archive:" + request.RequestId));
         var replay = await ReplayAsync(connection, transaction, document, request, actor, ct);
         if (replay is not null) { await transaction.CommitAsync(ct); return replay; }
+        if (request.Mode == "skip")
+        {
+            var skipped = new ExamArchiveImportResult(sourceId, document.Manifest.ExamName, false, true);
+            await SaveResultAsync(skipped);
+            return skipped;
+        }
         var conflicts = await ConflictsAsync(connection, transaction, document.Manifest.OriginExamId, ct);
         var targetId = "exam-" + Guid.NewGuid().ToString("N");
         if (request.Mode == "overwrite")
@@ -212,21 +217,28 @@ public sealed class PostgresExamArchiveService(NpgsqlDataSource dataSource, Port
             VALUES(@exam,@origin,@archive,@now,@actor)
             """, ct, ("exam", targetId), ("origin", document.Manifest.OriginExamId), ("archive", document.Manifest.ArchiveId), ("now", time.GetUtcNow()), ("actor", actor));
         var result = new ExamArchiveImportResult(targetId, name, true, false);
-        await ExecuteAsync(connection, transaction, """
-            INSERT INTO exam.exam_archive_imports(request_id,archive_id,mode,target_exam_id,actor_id,result,imported_at)
-            VALUES(@request,@archive,@mode,@target,@actor,@result::jsonb,@now)
-            """, ct, ("request", request.RequestId), ("archive", document.Manifest.ArchiveId), ("mode", request.Mode),
-            ("target", request.ExpectedTargetExamId ?? ""), ("actor", actor), ("result", JsonSerializer.Serialize(result, Json)), ("now", time.GetUtcNow()));
-        await transaction.CommitAsync(ct);
+        await SaveResultAsync(result);
         return result;
+
+        async Task SaveResultAsync(ExamArchiveImportResult value)
+        {
+            await using var command = Command(connection, transaction, """
+                INSERT INTO exam.exam_archive_imports(request_id,archive_id,mode,target_exam_id,actor_id,result,imported_at,expected_target_version)
+                VALUES(@request,@archive,@mode,@target,@actor,@result::jsonb,@now,@version)
+                """, ("request", request.RequestId), ("archive", document.Manifest.ArchiveId), ("mode", request.Mode),
+                ("target", request.ExpectedTargetExamId ?? ""), ("actor", actor), ("result", JsonSerializer.Serialize(value, Json)), ("now", time.GetUtcNow()));
+            command.Parameters.Add("version", NpgsqlDbType.Bigint).Value = (object?)request.ExpectedTargetVersion ?? DBNull.Value;
+            await command.ExecuteNonQueryAsync(ct);
+            await transaction.CommitAsync(ct);
+        }
     }
 
     private static async Task<IReadOnlyList<ExamArchiveConflict>> ConflictsAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction, string origin, CancellationToken ct)
     {
         await using var command = Command(connection, transaction, """
-            SELECT c.exam_id,c.exam_name,c.version+COALESCE(v.stream_revision,0)
+            SELECT c.exam_id,c.exam_name,
+                   (SELECT sum(r.revision)::bigint FROM exam.exam_archive_revisions r WHERE r.exam_id=c.exam_id)
             FROM exam.exam_catalog c LEFT JOIN exam.exam_archive_origins o USING(exam_id)
-            LEFT JOIN exam.version_streams v USING(exam_id)
             WHERE COALESCE(o.origin_exam_id,c.exam_id)=@origin ORDER BY c.created_at,c.exam_id
             """, ("origin", origin));
         await using var reader = await command.ExecuteReaderAsync(ct);
@@ -238,11 +250,12 @@ public sealed class PostgresExamArchiveService(NpgsqlDataSource dataSource, Port
     private static async Task<ExamArchiveImportResult?> ReplayAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ExamArchiveDocument document,
         ExamArchiveImportRequest request, string actor, CancellationToken ct)
     {
-        await using var command = Command(connection, transaction, "SELECT archive_id,mode,target_exam_id,actor_id,result::text FROM exam.exam_archive_imports WHERE request_id=@request", ("request", request.RequestId));
+        await using var command = Command(connection, transaction, "SELECT archive_id,mode,target_exam_id,actor_id,result::text,expected_target_version FROM exam.exam_archive_imports WHERE request_id=@request", ("request", request.RequestId));
         await using var reader = await command.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct)) return null;
         if (reader.GetString(0) != document.Manifest.ArchiveId || reader.GetString(1) != request.Mode ||
-            reader.GetString(2) != (request.ExpectedTargetExamId ?? "") || reader.GetString(3) != actor)
+            reader.GetString(2) != (request.ExpectedTargetExamId ?? "") || reader.GetString(3) != actor ||
+            (!reader.IsDBNull(5) && reader.GetInt64(5) != request.ExpectedTargetVersion))
             throw Conflict("该导入请求标识已用于其他归档或导入选择。");
         return JsonSerializer.Deserialize<ExamArchiveImportResult>(reader.GetString(4), Json)!;
     }

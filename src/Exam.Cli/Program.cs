@@ -32,8 +32,8 @@ internal static partial class ExamCli
                 ["artifact-info", var file] => PrintArtifactInfo(file),
                 ["error-codes"] => PrintErrorCodes(),
                 [] or ["help"] or ["--help"] or ["-h"] => PrintHelp(),
-                ["health", .. var options] => await SendAsync(HttpMethod.Get, "/health/ready", options, cancellationToken),
-                ["time", .. var options] => await SendAsync(HttpMethod.Get, "/api/v1/commands/time", options, cancellationToken),
+                ["health", .. var options] => await SendAsync(HttpMethod.Get, "/health/ready", options, cancellationToken, acceptsInput: false),
+                ["time", .. var options] => await SendAsync(HttpMethod.Get, "/api/v1/commands/time", options, cancellationToken, acceptsInput: false),
                 ["exams", .. var options] => await RunExamsAsync(options, cancellationToken),
                 [var administration, .. var options] when administration is "roster" or "rooms" or "devices" or "monitor" or "publications" or "activation" or "decisions" or "commands" =>
                     await RunAdministrationAsync(administration, options, cancellationToken),
@@ -149,7 +149,7 @@ internal static partial class ExamCli
         Console.WriteLine("  import preview 本地目录或ZIP --exam 考试名称 --output 新预览目录 [--server URL]");
         Console.WriteLine("                                        在本机检查、编译并保存私有逐题预览；尚未发布");
         Console.WriteLine("                                        开考后修订再加：--reason 说明（必填）");
-        Console.WriteLine("                                        --changed 题号[,题号…] 声明变更题号（省略时用按内容算出的差异）");
+        Console.WriteLine("                                        --changed 题号[,题号…] 可填卷面题号或材料 questionId，省略时按内容计算差异");
         Console.WriteLine("  import publish 预览目录 --confirm [--server URL]");
         Console.WriteLine("                                        确认同一预览后加密上传，原请求可安全重试");
         Console.WriteLine("  import materials 考试名称 --output 新目录 [--server URL]");
@@ -182,9 +182,12 @@ internal static partial class ExamCli
         HttpMethod method,
         string path,
         IReadOnlyList<string> arguments,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool acceptsInput = true)
     {
         var options = ParseOptions(arguments);
+        if (!acceptsInput && options.Input is not null)
+            throw new ArgumentException("该命令不接受 --input。");
         var server = options.Server ?? Environment.GetEnvironmentVariable(ServerEnvironment);
         if (!TryResolveServer(server, out var baseUri))
         {

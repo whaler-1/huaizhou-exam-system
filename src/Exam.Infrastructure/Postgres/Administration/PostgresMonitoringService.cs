@@ -59,7 +59,8 @@ public sealed class PostgresMonitoringService(NpgsqlDataSource source,TimeProvid
                       AND s.device_id=d.device_id AND s.candidate_ids_by_exam->>p.exam_id=p.candidate_id)
               LEFT JOIN exam.final_submissions final ON final.participation_id=p.participation_id
               LEFT JOIN focus ON focus.participation_id=p.participation_id
-             WHERE p.exam_id=$1 AND p.business_state IN ('waiting','answering','submitted')
+             WHERE p.exam_id=$1 AND (p.business_state IN ('waiting','answering','submitted') OR
+                   EXISTS (SELECT 1 FROM exam.participation_device_conflicts x WHERE x.participation_id=p.participation_id))
              ORDER BY r.class_text,r.admission_no,p.participation_id;
             """,examId))
         {
@@ -67,7 +68,8 @@ public sealed class PostgresMonitoringService(NpgsqlDataSource source,TimeProvid
             while(await reader.ReadAsync(ct))
             {
                 var id=Text(reader,"participation_id")!;var seen=Time(reader,"last_seen_at");
-                var state=Enum.Parse<ParticipationBusinessState>(Text(reader,"business_state")!,true);
+                var state=Text(reader,"business_state") == "not_participating" ? ParticipationBusinessState.NotParticipating
+                    : Enum.Parse<ParticipationBusinessState>(Text(reader,"business_state")!,true);
                 var receipt=Text(reader,"receipt_id");var page=Text(reader,"page")??"未报告";
                 var answers=JsonSerializer.Deserialize<Dictionary<string,AnswerValue>>(Text(reader,"answers")!,AdministrationSql.Json)
                     ??throw new InvalidDataException("已保存进度的答案结构无效。");
@@ -77,11 +79,12 @@ public sealed class PostgresMonitoringService(NpgsqlDataSource source,TimeProvid
                     state,ConnectionStatusPolicy.Evaluate(now,seen,Time(reader,"disconnected_at"),Bool(reader,"recovering")),page,Text(reader,"current_question_id"),seen,
                     Long(reader,"entry_version"),Long(reader,"authorization_version"),Long(reader,"version"),Long(reader,"answer_version"),
                     Long(reader,"installed_paper_version"),Long(reader,"current_paper_version"),Text(reader,"download_state")??"未报告",answers,
-                    receipt is not null?"已回收":page=="回收中"?"回收中":"未回收",receipt,Time(reader,"received_at"),
+                    state==ParticipationBusinessState.NotParticipating?"无需回收":receipt is not null?"已回收":page=="回收中"?"回收中":"未回收",receipt,Time(reader,"received_at"),
                     reader.GetInt32(reader.GetOrdinal("focus_count")),Long(reader,"focus_duration"),revision,[],[]));
             }
         }
-        var byId=rows.ToDictionary(x=>x.ParticipationId,StringComparer.Ordinal);
+        var byId=rows.Where(row=>row.BusinessState!=ParticipationBusinessState.NotParticipating)
+            .ToDictionary(x=>x.ParticipationId,StringComparer.Ordinal);
         var commands=new Dictionary<string,List<MonitoringCommand>>(StringComparer.Ordinal);
         await using(var command=AdministrationSql.Command(c,t,"""
             SELECT DISTINCT ON (e.participation_id,e.event_type) e.participation_id,e.event_id,e.event_type,
@@ -131,7 +134,7 @@ public sealed class PostgresMonitoringService(NpgsqlDataSource source,TimeProvid
                       AND s.device_id=d.device_id AND s.candidate_ids_by_exam->>p.exam_id=p.candidate_id)
               LEFT JOIN exam.participation_progress progress ON progress.participation_id=p.participation_id
                   AND progress.entry_version=p.entry_version
-             WHERE p.exam_id=$1 AND p.business_state IN ('waiting','answering')
+             WHERE p.exam_id=$1 AND p.business_state IN ('not_participating','waiting','answering')
              ORDER BY x.participation_id,authorized DESC,d.client_number;
             """,examId))
         {
@@ -157,12 +160,15 @@ public sealed class PostgresMonitoringService(NpgsqlDataSource source,TimeProvid
         long rosterVersion=0;
         await using(var head=AdministrationSql.Command(c,t,"SELECT roster_version FROM exam.actual_roster_versions WHERE exam_id=$1;",examId))
             if(await head.ExecuteScalarAsync(ct) is long v)rosterVersion=v;
-        var missing=rows.Where(x=>x.ReceiptId is null).ToArray();
+        var actualCount=byId.Count;
+        var missing=rows.Where(x=>x.BusinessState!=ParticipationBusinessState.NotParticipating && x.ReceiptId is null).ToArray();
         var filtered=rows.Where(x=>(roomGroupId is null||(roomGroupId==""?x.RoomGroupId is null:x.RoomGroupId==roomGroupId))&&
             (string.IsNullOrWhiteSpace(query)||new[]{x.Name,x.ClassText,x.AdmissionNo,x.ClientNumber}.Any(s=>s.Contains(query.Trim(),StringComparison.OrdinalIgnoreCase)))).ToArray();
         await t.CommitAsync(ct);
         return new(examId,now,version?.Versions??new(0,0,0),version?.LifecycleState??ExamLifecycle.Scheduled,
-            rosterVersion,rows.Count,rows.Count-missing.Length,filtered,missing);
+            rosterVersion,actualCount,actualCount-missing.Length,
+            filtered.Where(x=>x.BusinessState!=ParticipationBusinessState.NotParticipating).ToArray(),missing)
+        { WithdrawnDeviceConflicts=filtered.Where(x=>x.BusinessState==ParticipationBusinessState.NotParticipating).ToArray() };
     }
     private static long Long(NpgsqlDataReader r,string name){var i=r.GetOrdinal(name);return r.IsDBNull(i)?0:r.GetInt64(i);}
 }

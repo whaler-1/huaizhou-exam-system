@@ -41,15 +41,16 @@ public sealed class MonitorEventWatch
         if(snapshot.AsOf==default||snapshot.Versions is null||snapshot.ActualRosterVersion<0||
             snapshot.Versions.ScheduleVersion<0||snapshot.Versions.PaperVersion<0||snapshot.Versions.GradingVersion<0||
             snapshot.ActualCount<0||snapshot.CollectedCount<0||snapshot.CollectedCount>snapshot.ActualCount||
-            snapshot.Participants is null||snapshot.Uncollected is null||snapshot.Participants.Count>snapshot.ActualCount||
-            snapshot.Participants.Any(p=>p is null||string.IsNullOrWhiteSpace(p.ParticipationId)||string.IsNullOrWhiteSpace(p.ClientNumber)||
+            snapshot.Participants is null||snapshot.Uncollected is null||snapshot.WithdrawnDeviceConflicts is null||snapshot.Participants.Count>snapshot.ActualCount||
+            snapshot.OperatorRows().Any(p=>p is null||string.IsNullOrWhiteSpace(p.ParticipationId)||string.IsNullOrWhiteSpace(p.ClientNumber)||
                 p.EntryVersion<1||p.AuthorizationVersion<1||p.Answers is null||p.ConflictDevices is null||p.Commands is null||
                 p.ConflictDevices.Any(d=>d is null||string.IsNullOrWhiteSpace(d.DeviceId)||string.IsNullOrWhiteSpace(d.ClientNumber))||
                 p.Commands.Any(c=>c is null||string.IsNullOrWhiteSpace(c.EventId)))||
-            snapshot.Participants.Select(p=>p.ParticipationId).Distinct(StringComparer.Ordinal).Count()!=snapshot.Participants.Count)
+            snapshot.WithdrawnDeviceConflicts.Any(p=>p.BusinessState!=Exam.Contracts.Common.ParticipationBusinessState.NotParticipating || p.ConflictDevices.Count==0 || p.ReceiptId is not null)||
+            snapshot.OperatorRows().Select(p=>p.ParticipationId).Distinct(StringComparer.Ordinal).Count()!=snapshot.Participants.Count+snapshot.WithdrawnDeviceConflicts.Count)
             throw new InvalidOperationException("监测快照不完整或记录重复，整页未采用。");
         var events = new List<MonitorEventNotification>();
-        foreach (var participant in snapshot.Participants)
+        foreach (var participant in snapshot.OperatorRows())
         {
             if (participant.ConflictDevices.Count > 0)
             {
@@ -101,7 +102,7 @@ public sealed class MonitorEventWatch
 
     private static string KeyOf(MonitorEventNotification item, MonitoringSnapshot snapshot)
     {
-        var participant = snapshot.Participants.Single(p => p.ParticipationId == item.ParticipantId);
+        var participant = snapshot.OperatorRows().Single(p => p.ParticipationId == item.ParticipantId);
         var state = item.Kind == MonitorEventNotification.Conflict
             ? JsonSerializer.Serialize(participant.ConflictDevices.Select(d => d.DeviceId).Order(StringComparer.Ordinal))
             : JsonSerializer.Serialize(new { participant.TargetPaperVersion,

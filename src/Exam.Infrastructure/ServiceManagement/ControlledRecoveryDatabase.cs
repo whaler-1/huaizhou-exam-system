@@ -10,7 +10,7 @@ public interface IWindowsServiceDeployment
     string GetBinaryPath(string serviceName);
 }
 
-/// <summary>Starts only a pre-deployed isolated PostgreSQL service; never registers services or edits copied settings.</summary>
+/// <summary>Starts a pre-deployed isolated PostgreSQL service from an independently prepared working copy.</summary>
 public sealed class ControlledRecoveryDatabase
 {
     private readonly string _serviceName;
@@ -139,17 +139,7 @@ public sealed class ControlledRecoveryDatabase
                 new FileInfo(file).Length == 0))
                 throw new IOException("恢复副本含运行或复制/归档恢复信号，保留原件并阻止启动。");
         }
-        var automatic = Path.Combine(database, "postgresql.auto.conf");
-        PathBoundary.RejectExistingReparsePoints(_workingRoot, automatic);
-        if (File.Exists(automatic))
-        {
-            using var input = new FileStream(automatic, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (input.Length > 65536) throw new IOException("继承的 PostgreSQL 自动配置无法核实。");
-            using var text = new StreamReader(input);
-            while (text.ReadLine() is { } line)
-                if (line.Trim() is { Length: > 0 } value && !value.StartsWith('#'))
-                    throw new IOException("恢复副本含继承自动配置，不能自动执行；保留文件供部署核对。");
-        }
+        IsolateReplicationSettings(working.WorkingDirectory);
         CheckDeployment();
         if (_archiveRecovery is null) await PrepareStandaloneTimelineAsync(working, token);
         await _host.StartAsync(token);
@@ -157,6 +147,36 @@ public sealed class ControlledRecoveryDatabase
         CheckDeployment();
         // Running is only process evidence. The caller must still perform actual SQL target and domain checks.
         return working;
+    }
+
+    private void IsolateReplicationSettings(string working)
+    {
+        var path = Path.Combine(working, "database", "postgresql.auto.conf");
+        PathBoundary.RejectExistingReparsePoints(_workingRoot, path);
+        if (!File.Exists(path)) return;
+        var hasReplicationSettings = false;
+        using (var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            if (input.Length > 65536) throw new IOException("继承的 PostgreSQL 自动配置无法核实。");
+            using var text = new StreamReader(input);
+            while (text.ReadLine() is { } line)
+            {
+                var value = line.Trim();
+                if (value.Length == 0 || value.StartsWith('#')) continue;
+                var equals = value.IndexOf('=');
+                if (equals < 1 || value[..equals].TrimEnd().ToLowerInvariant() is not
+                    ("primary_conninfo" or "primary_slot_name" or "synchronous_standby_names" or "wal_receiver_timeout"))
+                    throw new IOException("恢复副本含未识别的 PostgreSQL 自动配置，请核对隔离工作副本。");
+                hasReplicationSettings = true;
+            }
+        }
+        if (hasReplicationSettings)
+        {
+            // pg_basebackup -R and the managed rebuild write these settings. Keep their bytes
+            // for diagnosis outside PGDATA so the recovery database cannot use the old upstream.
+            var retained = Path.Combine(working, $"postgresql.auto.conf.{Guid.NewGuid():N}.inherited");
+            File.Move(path, retained);
+        }
     }
 
     private bool HasTimelineBinding(RecoveryWorkingCopy working)

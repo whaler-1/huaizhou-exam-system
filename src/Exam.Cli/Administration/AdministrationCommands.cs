@@ -21,6 +21,11 @@ internal static partial class ExamCli
         if(firstOption<0)firstOption=arguments.Length;
         var positional=arguments[..firstOption];var options=ParseOptions(arguments[firstOption..]);
         if(positional.Length==0)return UnknownCommand([category]);
+        var acceptsInput = (category, positional[0]) is ("roster", "import" or "update") or ("rooms", "move")
+            or ("activation", "revoke") or ("decisions", "keep") or ("publications", "publish");
+        var readOnly = category is "devices" or "monitor" || positional[0] is "list" or "pending";
+        if (options.Input is not null && !acceptsInput || options.RequestId is not null && readOnly)
+            throw new ArgumentException("该命令不接受指定的选项。");
         if(!TryResolveServer(options.Server??Environment.GetEnvironmentVariable(ServerEnvironment),out var address))
         {Console.Error.WriteLine("请提供有效的 HTTPS 服务地址。");return 2;}
         using var http=new HttpClient(CreateBusinessHandler(address)){BaseAddress=address,Timeout=TimeSpan.FromMinutes(2)};
@@ -91,16 +96,16 @@ internal static partial class ExamCli
         static object CommandResult(CommandDelivery delivery) => new { delivery.EventId,delivery.ExamId,delivery.ParticipationId,
             delivery.EntryVersion,delivery.EventType,delivery.StateVersion,delivery.TargetDeviceId,delivery.TargetAuthorizationVersion,
             delivery.ResourceVersion,delivery.CreatedAt,delivery.DeliveryAttempt }; // Never print unlock references or unfiltered metadata.
-        async Task<T> Mutate<T>(JsonElement? input, Func<string,OperatorAccount,Task<CliBusinessRequest>> prepare) where T:class
+        async Task<T> Mutate<T>(JsonElement? input, Func<string,OperatorAccount,Task<CliBusinessRequest>> prepare,
+            HttpMethod? method = null) where T:class
         {
             // Reauthenticate every attempt. Neither an encrypted local record nor a cached result grants permission.
             var me=await Send<OperatorAccount>(HttpMethod.Get,"/api/v1/operators/me");
             var id=RequestId(input);
-            using var store=new CliBusinessRequestStore(logicalServer!,me.Username,id);
-            var intent=JsonSerializer.Serialize(new { category,positional,input },json);
-            var request=await store.GetOrCreateAsync(intent,()=>prepare(id,me),ct);
+            var request = await CliBusinessRequestStore.ResolveAsync(logicalServer!, me.Username, id, category,
+                positional, input, () => prepare(id, me), ct);
             WriteLiveDiagnostic($"操作请求标识：{id}（重试须使用相同 --request-id 和输入）");
-            return await Send<T>(HttpMethod.Post,request.Path,request.Body);
+            return await Send<T>(method ?? HttpMethod.Post,request.Path,request.Body);
         }
         // 读取一次监测快照并发出新的冲突/失败事件；与收齐事件同一订阅口径：每类每目标只通知一次。
         async Task DrainMonitorEventsAsync(ExamSummary exam,MonitorEventWatch watch)
@@ -162,49 +167,76 @@ internal static partial class ExamCli
                     result=await Send<CandidateRosterSnapshot>(HttpMethod.Get,$"/api/v1/exams/{Uri.EscapeDataString((await FindExam(examName)).ExamId)}/roster");break;
                 case ("roster",["import",var examName]):
                 {
-                    var exam=await FindExam(examName);var path=$"/api/v1/exams/{Uri.EscapeDataString(exam.ExamId)}/roster";
-                    var current=await Send<CandidateRosterSnapshot>(HttpMethod.Get,path);using var input=await Input();
-                    var element=input.RootElement.ValueKind==JsonValueKind.Array?input.RootElement:input.RootElement.GetProperty("rows");
-                    var rows=element.Deserialize<RosterImportRow[]>(json)??throw new ArgumentException("缺少 rows 数组。");
-                    rows=rows.Select((row,index)=>row with{RowNumber=row.RowNumber>0?row.RowNumber:index+1}).ToArray();
-                    var imported=await Send<RosterImportResult>(HttpMethod.Post,path+"/import",new ImportCandidateRosterRequest(RequestId(input.RootElement),Expected(input.RootElement,current.Version),rows));
+                    using var input = await Input();
+                    var imported = await Mutate<RosterImportResult>(input.RootElement, async (id, _) =>
+                    {
+                        var exam = await FindExam(examName);
+                        var path = $"/api/v1/exams/{Uri.EscapeDataString(exam.ExamId)}/roster";
+                        var current = await Send<CandidateRosterSnapshot>(HttpMethod.Get, path);
+                        var element = input.RootElement.ValueKind == JsonValueKind.Array ? input.RootElement : input.RootElement.GetProperty("rows");
+                        var rows = element.Deserialize<RosterImportRow[]>(json) ?? throw new ArgumentException("缺少 rows 数组。");
+                        rows = rows.Select((row, index) => row with { RowNumber = row.RowNumber > 0 ? row.RowNumber : index + 1 }).ToArray();
+                        return Request(path + "/import", new ImportCandidateRosterRequest(id, Expected(input.RootElement, current.Version), rows));
+                    });
                     valid=imported.Applied;result=imported;break;
                 }
                 case ("roster",[var action,var examName,var admission])when action is "update" or "delete":
                 {
-                    var exam=await FindExam(examName);var path=$"/api/v1/exams/{Uri.EscapeDataString(exam.ExamId)}/roster";
-                    var current=await Send<CandidateRosterSnapshot>(HttpMethod.Get,path);var person=current.Entries.SingleOrDefault(x=>x.AdmissionNo==admission)
-                        ??throw new ArgumentException("当前考试名单中没有该准考证号。");
-                    if(action=="delete")result=await Send<CandidateRosterSnapshot>(HttpMethod.Delete,path+"/"+Uri.EscapeDataString(person.CandidateId),new DeleteCandidateRosterRequest(RequestId(),current.Version));
-                    else
+                    using var input = action == "update" ? await Input() : null;
+                    result = await Mutate<CandidateRosterSnapshot>(input?.RootElement, async (id, _) =>
                     {
-                        using var input=await Input();var rowElement=input.RootElement.TryGetProperty("entry",out var entry)?entry:input.RootElement;
-                        var row=rowElement.Deserialize<RosterImportRow>(json)??throw new ArgumentException("缺少更正后的姓名、班级和准考证号。");
-                        result=await Send<CandidateRosterSnapshot>(HttpMethod.Put,path+"/"+Uri.EscapeDataString(person.CandidateId),
-                            new UpdateCandidateRosterRequest(RequestId(input.RootElement),Expected(input.RootElement,current.Version),row with{RowNumber=Math.Max(1,row.RowNumber)}));
-                    }
+                        var exam = await FindExam(examName);
+                        var path = $"/api/v1/exams/{Uri.EscapeDataString(exam.ExamId)}/roster";
+                        var current = await Send<CandidateRosterSnapshot>(HttpMethod.Get, path);
+                        var person = current.Entries.SingleOrDefault(x => x.AdmissionNo == admission)
+                            ?? throw new ArgumentException("当前考试名单中没有该准考证号。");
+                        var target = path + "/" + Uri.EscapeDataString(person.CandidateId);
+                        if (input is null) return Request(target, new DeleteCandidateRosterRequest(id, current.Version));
+                        var rowElement = input.RootElement.TryGetProperty("entry", out var entry) ? entry : input.RootElement;
+                        var row = rowElement.Deserialize<RosterImportRow>(json) ?? throw new ArgumentException("缺少更正后的姓名、班级和准考证号。");
+                        return Request(target, new UpdateCandidateRosterRequest(id, Expected(input.RootElement, current.Version),
+                            row with { RowNumber = Math.Max(1, row.RowNumber) }));
+                    }, action == "update" ? HttpMethod.Put : HttpMethod.Delete);
                     break;
                 }
                 case ("rooms",["list"]):result=await Send<RoomGroup[]>(HttpMethod.Get,"/api/v1/rooms");break;
                 case ("rooms",["create",var name]):result=await Send<RoomGroup>(HttpMethod.Post,"/api/v1/rooms",new CreateRoomGroupRequest(RequestId(),name));break;
                 case ("rooms",["rename",var oldName,var newName]):
                 {
-                    var room=await FindRoom(oldName);result=await Send<RoomGroup>(HttpMethod.Put,"/api/v1/rooms/"+Uri.EscapeDataString(room.GroupId),new RenameRoomGroupRequest(RequestId(),room.Version,newName));break;
+                    result = await Mutate<RoomGroup>(null, async (id, _) =>
+                    {
+                        var room = await FindRoom(oldName);
+                        return Request("/api/v1/rooms/" + Uri.EscapeDataString(room.GroupId), new RenameRoomGroupRequest(id, room.Version, newName));
+                    }, HttpMethod.Put);
+                    break;
                 }
                 case ("rooms",["delete",var name]):
                 {
-                    var room=await FindRoom(name);result=await Send<DeletedRoomGroup>(HttpMethod.Delete,"/api/v1/rooms/"+Uri.EscapeDataString(room.GroupId),new DeleteRoomGroupRequest(RequestId(),room.Version));break;
+                    result = await Mutate<DeletedRoomGroup>(null, async (id, _) =>
+                    {
+                        var room = await FindRoom(name);
+                        return Request("/api/v1/rooms/" + Uri.EscapeDataString(room.GroupId), new DeleteRoomGroupRequest(id, room.Version));
+                    }, HttpMethod.Delete);
+                    break;
                 }
                 case ("rooms",["move",var name]):
                 {
-                    string? group=name=="未分组"?null:(await FindRoom(name)).GroupId;
-                    using var input=await Input();var numbers=input.RootElement.GetProperty("clientNumbers").Deserialize<string[]>(json)??throw new ArgumentException("缺少学生端编号列表。");
-                    if(numbers.Length is <1 or >2000||numbers.Distinct(StringComparer.Ordinal).Count()!=numbers.Length)throw new ArgumentException("请选择1至2000个不同的学生端编号。");
-                    var reason=input.RootElement.GetProperty("reason").GetString()??throw new ArgumentException("缺少转组原因。");
-                    var available=(await AllDevices()).ToDictionary(x=>x.ClientNumber,StringComparer.Ordinal);
-                    var expected=input.RootElement.TryGetProperty("expectedVersions",out var versions)?versions.Deserialize<Dictionary<string,long>>(json):null;
-                    var targets=numbers.Select(number=>available.TryGetValue(number,out var d)?new DeviceMoveTarget(number,expected?.GetValueOrDefault(number,d.Version)??d.Version):throw new ArgumentException("部分学生端编号不存在，未发送转组请求。")).ToArray();
-                    result=await Send<MoveDevicesResult>(HttpMethod.Post,"/api/v1/rooms/move-devices",new MoveDevicesRequest(RequestId(input.RootElement),group,targets,reason));break;
+                    using var input = await Input();
+                    result = await Mutate<MoveDevicesResult>(input.RootElement, async (id, _) =>
+                    {
+                        string? group = name == "未分组" ? null : (await FindRoom(name)).GroupId;
+                        var numbers = input.RootElement.GetProperty("clientNumbers").Deserialize<string[]>(json) ?? throw new ArgumentException("缺少学生端编号列表。");
+                        if (numbers.Length is < 1 or > 2000 || numbers.Distinct(StringComparer.Ordinal).Count() != numbers.Length)
+                            throw new ArgumentException("请选择1至2000个不同的学生端编号。");
+                        var reason = input.RootElement.GetProperty("reason").GetString() ?? throw new ArgumentException("缺少转组原因。");
+                        var available = (await AllDevices()).ToDictionary(x => x.ClientNumber, StringComparer.Ordinal);
+                        var expected = input.RootElement.TryGetProperty("expectedVersions", out var versions) ? versions.Deserialize<Dictionary<string,long>>(json) : null;
+                        var targets = numbers.Select(number => available.TryGetValue(number, out var device)
+                            ? new DeviceMoveTarget(number, expected?.GetValueOrDefault(number, device.Version) ?? device.Version)
+                            : throw new ArgumentException("部分学生端编号不存在，未发送转组请求。")).ToArray();
+                        return Request("/api/v1/rooms/move-devices", new MoveDevicesRequest(id, group, targets, reason));
+                    });
+                    break;
                 }
                 case ("devices",["list"]):result=await AllDevices();break;
                 case ("devices",["list",var name]):result=await AllDevices(name=="未分组"?"":(await FindRoom(name)).GroupId);break;
@@ -333,7 +365,7 @@ internal static partial class ExamCli
                         var exam=await FindExam(name);
                         var snapshot=await Send<MonitoringSnapshot>(HttpMethod.Get,$"/api/v1/exams/{Uri.EscapeDataString(exam.ExamId)}/monitoring");
                         if(snapshot.ExamId!=exam.ExamId)throw new InvalidDataException("监测快照属于另一场考试。");
-                        var participant=snapshot.Participants.SingleOrDefault(x=>x.ClientNumber==number&&x.ConflictDevices.Count>0)
+                        var participant=snapshot.OperatorRows().SingleOrDefault(x=>x.ClientNumber==number&&x.ConflictDevices.Count>0)
                             ??throw new ArgumentException("该学生端当前没有待裁决的设备冲突。");
                         var selected=participant.ConflictDevices.SingleOrDefault(x=>x.ClientNumber==keepNumber)
                             ??throw new ArgumentException("指定设备不在当前冲突列表中。");

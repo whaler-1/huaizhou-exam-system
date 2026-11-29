@@ -79,7 +79,8 @@ public sealed class NodeRetirementStore(string directory)
             token.ThrowIfCancellationRequested();
             if (OperatingSystem.IsWindows())
             {
-                if (!MoveFileEx(temporary, path, 1 | 8)) throw new IOException("旧节点隔离记录持久替换失败。");
+                if (!MoveFileEx(PathBoundary.Win32Path(temporary), PathBoundary.Win32Path(path), 1 | 8))
+                    throw new IOException("旧节点隔离记录持久替换失败。", Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
             }
             else File.Move(temporary, path, overwrite: true);
         }

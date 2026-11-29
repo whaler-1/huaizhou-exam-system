@@ -28,4 +28,9 @@ public sealed record MonitoringParticipant(string ParticipationId,string Candida
 }
 public sealed record MonitoringSnapshot(string ExamId,DateTimeOffset AsOf,VersionVector Versions,
     ExamLifecycle Lifecycle,long ActualRosterVersion,int ActualCount,int CollectedCount,
-    IReadOnlyList<MonitoringParticipant> Participants,IReadOnlyList<MonitoringParticipant> Uncollected);
+    IReadOnlyList<MonitoringParticipant> Participants,IReadOnlyList<MonitoringParticipant> Uncollected)
+{
+    // These students need a device decision before re-entry. They have no submission to collect.
+    public IReadOnlyList<MonitoringParticipant> WithdrawnDeviceConflicts { get; init; } = [];
+    public IEnumerable<MonitoringParticipant> OperatorRows() => Participants.Concat(WithdrawnDeviceConflicts);
+}
