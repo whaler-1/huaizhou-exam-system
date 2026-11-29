@@ -102,7 +102,7 @@ public sealed class FileConfirmationStore(string directory)
             if (OperatingSystem.IsWindows())
             {
                 // Flush the replacement itself, not just the temporary file's contents.
-                if (!MoveFileEx(temporary, HeadPath, 1 | 8))
+                if (!MoveFileEx(PathBoundary.Win32Path(temporary), PathBoundary.Win32Path(HeadPath), 1 | 8))
                     throw new IOException("持久确认记录替换失败。", Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
             }
             else File.Move(temporary, HeadPath, true);

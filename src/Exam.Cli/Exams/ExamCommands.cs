@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using Exam.Contracts.Common;
 using Exam.Contracts.Exams;
+using Exam.Contracts.Operators;
 using Exam.Domain.Exams;
 
 /// <summary>
@@ -31,16 +32,19 @@ internal static partial class ExamCli
         };
         if (action is null) return UnknownCommand(["exams", .. arguments]);
         var options = ParseOptions(rest);
+        if (options.Input is not null && action is not ("create" or "update" or "schedule") ||
+            options.RequestId is not null && action is "list" or "hidden" or "show")
+            throw new ArgumentException("该考试命令不接受指定的选项。");
         var server = options.Server ?? Environment.GetEnvironmentVariable(ServerEnvironment);
-        if (!Uri.TryCreate(server, UriKind.Absolute, out var address) || address.UserInfo.Length != 0 ||
-            address.Scheme != "https" && !(address.Scheme == "http" && IPAddress.TryParse(address.Host, out var ip) &&
-                IPAddress.IsLoopback(ip) && Environment.GetEnvironmentVariable(InsecureLoopbackEnvironment) == "true"))
+        if (!TryResolveServer(server, out var address))
         {
             Console.Error.WriteLine($"必须用 --server 或 {ServerEnvironment} 提供有效的 HTTPS 服务地址。");
             return 2;
         }
         using var client = new HttpClient(CreateBusinessHandler(address)) { BaseAddress = address, Timeout = TimeSpan.FromMinutes(2) };
         var json = JsonDefaults.Create();
+        string? logicalServer = null;
+        long latestEpoch = 0;
 
         async Task<T> Send<T>(HttpMethod method, string path, object? body) where T : class
         {
@@ -55,8 +59,11 @@ internal static partial class ExamCli
             var envelope = await response.Content.ReadFromJsonAsync<ApiEnvelope<T>>(json, cancellationToken);
             if (envelope?.Error is not null || envelope?.Result is null)
                 throw new ExamCliException(response.StatusCode, envelope?.Error?.Message ?? $"服务器未完成本次操作（{(int)response.StatusCode}）。");
-            if (string.IsNullOrWhiteSpace(envelope.ServerId) || envelope.ServerEpoch < 1)
-                throw new InvalidDataException("响应缺少服务器身份。");
+            if (string.IsNullOrWhiteSpace(envelope.ServerId) || envelope.ServerEpoch < 1 || envelope.ServerEpoch < latestEpoch ||
+                logicalServer is not null && logicalServer != envelope.ServerId)
+                throw new InvalidDataException("响应缺少或改变了服务器身份。");
+            logicalServer = envelope.ServerId;
+            latestEpoch = envelope.ServerEpoch;
             return envelope.Result;
         }
 
@@ -107,17 +114,25 @@ internal static partial class ExamCli
                         create with { RequestId = string.IsNullOrWhiteSpace(create.RequestId) ? RequestId() : create.RequestId });
                     break;
                 case "update":
+                {
                     // 输入为 { name, settings, expectedVersion? }；未给出版本时使用服务器当前版本。
-                    var target = await Find(name!);
-                    var update = JsonSerializer.Deserialize<UpdateExamSettingsRequest>(await ReadInput(), json)
+                    using var input = JsonDocument.Parse(await ReadInput());
+                    var update = input.RootElement.Deserialize<UpdateExamSettingsRequest>(json)
                         ?? throw new ArgumentException("输入不是有效的考试设置。");
-                    result = await Send<ExamDetail>(HttpMethod.Put, $"/api/v1/exams/{Uri.EscapeDataString(target.ExamId)}/settings",
-                        update with
+                    var id = string.IsNullOrWhiteSpace(update.RequestId) ? RequestId() : update.RequestId;
+                    var me = await Send<OperatorAccount>(HttpMethod.Get, "/api/v1/operators/me", null);
+                    var request = await CliBusinessRequestStore.ResolveAsync(logicalServer!, me.Username, id, "exams",
+                        ["update", name!], input.RootElement, async () =>
                         {
-                            RequestId = string.IsNullOrWhiteSpace(update.RequestId) ? RequestId() : update.RequestId,
-                            ExpectedVersion = update.ExpectedVersion > 0 ? update.ExpectedVersion : target.SettingsVersion,
-                        });
+                            var target = await Find(name!);
+                            var body = update with { RequestId = id, ExpectedVersion = update.ExpectedVersion > 0 ? update.ExpectedVersion : target.SettingsVersion };
+                            return new CliBusinessRequest($"/api/v1/exams/{Uri.EscapeDataString(target.ExamId)}/settings",
+                                JsonSerializer.SerializeToElement(body, json));
+                        }, cancellationToken);
+                    WriteLiveDiagnostic($"操作请求标识：{id}（重试须使用相同 --request-id 和输入）");
+                    result = await Send<ExamDetail>(HttpMethod.Put, request.Path, request.Body);
                     break;
+                }
                 case "schedule":
                     var scheduleInput = JsonSerializer.Deserialize<ScheduleChangeInput>(await ReadInput(), json)
                         ?? throw new ArgumentException("输入不是有效的时间修改内容。");

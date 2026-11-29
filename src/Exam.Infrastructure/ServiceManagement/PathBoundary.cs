@@ -2,6 +2,15 @@ namespace Exam.Infrastructure.ServiceManagement;
 
 internal static class PathBoundary
 {
+    // Win32 file APIs need the extended-length form even when managed File and Directory work.
+    internal static string Win32Path(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (full.StartsWith(@"\\?\", StringComparison.Ordinal)) return full;
+        return full.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+    }
+
     public static string ResolveWithinRoot(string root, string requested, string errorMessage)
     {
         var fullRoot = Path.GetFullPath(root);

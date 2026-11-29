@@ -238,7 +238,7 @@ public static class ReplicaResourceTransfer
     {
         if (OperatingSystem.IsWindows())
         {
-            if (!MoveFileEx(source, target, 8)) throw new IOException("资源目录持久替换失败。",
+            if (!MoveFileEx(PathBoundary.Win32Path(source), PathBoundary.Win32Path(target), 8)) throw new IOException("资源目录持久替换失败。",
                 Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
         }
         else Directory.Move(source, target);

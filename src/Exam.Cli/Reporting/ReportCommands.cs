@@ -18,6 +18,7 @@ internal static partial class ExamCli
         var destination = action == "export" && arguments.Length > 0 ? arguments[0] : null;
         if (action == "export" && (destination is null || destination.StartsWith("--", StringComparison.Ordinal))) return 2;
         var options = ParseOptions(destination is null ? arguments : arguments[1..]);
+        if (options.Input is not null || options.RequestId is not null) return 2;
         var server = options.Server ?? Environment.GetEnvironmentVariable(ServerEnvironment);
         if (!TryResolveServer(server, out var address)) return 2;
         using var client = new HttpClient(CreateBusinessHandler(address)) { BaseAddress = address, Timeout = TimeSpan.FromMinutes(5) };

@@ -638,6 +638,7 @@
                                     <DataGridTextColumn Header="学生端编号" Binding="{Binding ClientNumber}" Width="SizeToCells" MinWidth="150"/>
                                     <DataGridTextColumn Header="试场" Binding="{Binding RoomGroup}" Width="130"/>
                                     <DataGridTextColumn Header="业务状态" Binding="{Binding BusinessState}" Width="80"/>
+                                    <DataGridTextColumn Header="设备冲突" Binding="{Binding DeviceConflictText}" Width="80"/>
                                     <DataGridTextColumn Header="连接状态" Binding="{Binding ConnectionState}" Width="80"/>
                                     <DataGridTextColumn Header="当前页面" Binding="{Binding Page}" Width="SizeToCells" MinWidth="150"/>
                                     <DataGridTextColumn Header="题号及已选答案" Binding="{Binding QuestionAnswer}" Width="200"/>

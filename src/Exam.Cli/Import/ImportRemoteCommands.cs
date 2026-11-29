@@ -29,8 +29,10 @@ internal static partial class ExamCli
                 case "--server": server = value; break;
                 case "--reason": reason = value; break;
                 case "--changed":
-                    changed.AddRange(value.Split([',', '，', '、', ';', '；', ' '], StringSplitOptions.RemoveEmptyEntries
-                        | StringSplitOptions.TrimEntries));
+                    var references = value.Split([',', '，', '、', ';', '；', ' '], StringSplitOptions.RemoveEmptyEntries
+                        | StringSplitOptions.TrimEntries);
+                    if (references.Length == 0) { Console.Error.WriteLine("--changed 需要至少一个题号。"); return 2; }
+                    changed.AddRange(references);
                     break;
             }
         }
@@ -40,7 +42,7 @@ internal static partial class ExamCli
         { Console.Error.WriteLine("请先逐题核对已保存的预览，再使用 --confirm 确认发布；发布不能重新指定输出目录。"); return 2; }
         if (action == "publish" && (reason is not null || changed.Count > 0))
         { Console.Error.WriteLine("发布只重放已保存的预览：修改原因与变更题号请在 preview 时给出。"); return 2; }
-        if (action == "materials" && (confirmed || output is null || reason is not null || changed.Count > 0))
+        if (action == "materials" && (confirmed || output is null || name is not null || reason is not null || changed.Count > 0))
         { Console.Error.WriteLine("取回源材料需要 考试名称 与 --output 新目录；不能确认发布或声明变更题号。"); return 2; }
         if (!TryResolveServer(server ?? Environment.GetEnvironmentVariable(ServerEnvironment), out var address)) return 2;
         if (string.IsNullOrWhiteSpace(OperatorToken(address)))

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Exam.Infrastructure.ServiceManagement;
 using Microsoft.Win32.SafeHandles;
 
 namespace Exam.Infrastructure.HighAvailability;
@@ -11,7 +12,7 @@ internal static class ResourceDirectoryIdentity
     {
         if (!OperatingSystem.IsWindows())
             return Directory.GetCreationTimeUtc(path).Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        using var handle = CreateFile(path, 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        using var handle = CreateFile(PathBoundary.Win32Path(path), 0, FileShare.ReadWrite | FileShare.Delete, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
         if (handle.IsInvalid || !GetFileInformationByHandle(handle, out var info))
             throw new IOException("无法核实资源目录身份。", Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
         return $"{info.Volume:X8}:{info.IndexHigh:X8}{info.IndexLow:X8}";

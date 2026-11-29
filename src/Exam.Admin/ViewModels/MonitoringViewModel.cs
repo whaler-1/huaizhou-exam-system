@@ -720,7 +720,7 @@ public sealed class MonitoringViewModel : BindableBase, IDisposable
         Rows.Clear();
         UncollectedRows.Clear();
         var byId = new Dictionary<string, MonitoringRow>(StringComparer.Ordinal);
-        foreach (var participant in snapshot.Participants)
+        foreach (var participant in snapshot.OperatorRows())
         {
             var row = MonitoringRow.From(participant);
             if (previousRows.TryGetValue(row.ParticipationId, out var previousRow) && previousRow.HasSameContent(row))
@@ -884,7 +884,7 @@ public sealed class MonitoringViewModel : BindableBase, IDisposable
     private bool MatchesFilter(MonitoringRow row)
     {
         // “未回收”与回收统计、未回收名单同口径：已回收＝已有持久化回执，因此“回收中”也属于未回收。
-        if (OnlyUncollected && row.CollectionState == "已回收")
+        if (OnlyUncollected && row.CollectionState is not ("未回收" or "回收中"))
         {
             return false;
         }
@@ -948,6 +948,7 @@ public sealed record MonitoringRow(
 {
     public IReadOnlyList<MonitoringCommand> AvailableCommands => Commands ?? [];
     public IReadOnlyList<ConflictDevice> ConflictingDevices => ConflictDevices ?? [];
+    public string DeviceConflictText => ConflictingDevices.Count > 0 ? "待裁决" : "";
 
     internal bool HasSameContent(MonitoringRow other) =>
         (this with { Commands = other.Commands, ConflictDevices = other.ConflictDevices }) == other &&

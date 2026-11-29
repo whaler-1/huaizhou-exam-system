@@ -292,15 +292,19 @@ public class ImportPipeline(IExamPublicationClient api) : IExamImportService
             return hint;
         }
 
-        var normalized = declared.Select(questionId => questionId.Trim())
-            .Where(questionId => questionId.Length > 0)
-            .Distinct(StringComparer.Ordinal)
-            .ToArray();
-        var known = manifest.Questions.Select(question => question.QuestionId).ToHashSet(StringComparer.Ordinal);
-        var unknown = normalized.Where(questionId => !known.Contains(questionId)).ToArray();
-        if (unknown.Length > 0)
-            throw new InvalidDataException("声明的变更题号不在本次材料清单中：" + string.Join("、", unknown));
-        return normalized;
+        var ids = manifest.Questions.Select(question => question.QuestionId).ToHashSet(StringComparer.Ordinal);
+        var numbers = manifest.Questions.ToDictionary(question => question.QuestionNo, question => question.QuestionId);
+        string Resolve(string reference)
+        {
+            // Existing material may use decimal strings as identifiers. Preserve exact identifier matches.
+            if (ids.Contains(reference)) return reference;
+            if (int.TryParse(reference, System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var number) && numbers.TryGetValue(number, out var id))
+                return id;
+            throw new InvalidDataException("声明的变更题号不在本次材料清单中：" + reference);
+        }
+        return declared.Select(reference => reference.Trim()).Where(reference => reference.Length > 0)
+            .Select(Resolve).Distinct(StringComparer.Ordinal).ToArray();
     }
 
     /// <summary>

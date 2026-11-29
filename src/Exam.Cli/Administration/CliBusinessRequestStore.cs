@@ -8,10 +8,23 @@ internal sealed record CliBusinessRequest(string Path, JsonElement Body);
 /// <summary>Persist resolved mutations before sending; retry the original request, not a changed monitoring snapshot.</summary>
 internal sealed class CliBusinessRequestStore : IDisposable
 {
+    // A valid import can contain 10,000 roster entries, including non-ASCII names.
+    private const int MaximumRecordBytes = 32 * 1024 * 1024;
     private sealed record SavedRequest(string ServerId, string Operator, string RequestId, string IntentHash, CliBusinessRequest Request);
     private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("Huaizhou.Exam.Cli.BusinessRequest.v1");
     private readonly string _server, _operator, _requestId, _path;
     private readonly FileStream _claim;
+
+    internal static async Task<CliBusinessRequest> ResolveAsync(string server, string account, string requestId,
+        string category, string[] positional, JsonElement? input, Func<Task<CliBusinessRequest>> prepare, CancellationToken token)
+    {
+        // Token-based clients on other platforms can still perform ordinary catalog and roster writes.
+        if (!OperatingSystem.IsWindows() && category is "exams" or "rooms" or "roster")
+            return await prepare();
+        using var store = new CliBusinessRequestStore(server, account, requestId);
+        var intent = JsonSerializer.Serialize(new { category, positional, input }, JsonDefaults.Create());
+        return await store.GetOrCreateAsync(intent, prepare, token);
+    }
 
     public CliBusinessRequestStore(string server, string account, string requestId)
     {
@@ -31,7 +44,7 @@ internal sealed class CliBusinessRequestStore : IDisposable
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(intent)));
         if (File.Exists(_path))
         {
-            if (new FileInfo(_path).Length is <= 0 or > 1024 * 1024) throw new InvalidDataException("原操作记录损坏，已阻止重新发起操作。");
+            if (new FileInfo(_path).Length is <= 0 or > MaximumRecordBytes + 65536) throw new InvalidDataException("原操作记录损坏，已阻止重新发起操作。");
             var encrypted = await File.ReadAllBytesAsync(_path, token);
             var plain = ProtectedData.Unprotect(encrypted, Entropy, DataProtectionScope.CurrentUser);
             try
@@ -45,7 +58,7 @@ internal sealed class CliBusinessRequestStore : IDisposable
         }
         var request = await prepare(); Validate(request);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new SavedRequest(_server, _operator, _requestId, hash, request), JsonDefaults.Create());
-        if (bytes.Length > 512 * 1024) throw new ArgumentException("操作记录过大，未发送请求。");
+        if (bytes.Length > MaximumRecordBytes) throw new ArgumentException("操作记录过大，未发送请求。");
         var temporary = _path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {

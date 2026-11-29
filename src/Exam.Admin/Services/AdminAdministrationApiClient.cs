@@ -94,7 +94,7 @@ public sealed partial class AdminApiClient
             throw Invalid();
         var versions = result.Versions as Exam.Contracts.Versioning.VersionVector;
         if (versions is null || versions.PaperVersion < 0 || versions.GradingVersion < 0 || versions.ScheduleVersion < 0 ||
-            result.Participants is null || result.Uncollected is null || result.AsOf == default ||
+            result.Participants is null || result.Uncollected is null || result.WithdrawnDeviceConflicts is null || result.AsOf == default ||
             !Enum.IsDefined(result.Lifecycle) || result.ActualRosterVersion < 0 ||
             result.ActualCount < 0 || result.CollectedCount < 0 || result.CollectedCount > result.ActualCount ||
             result.Participants.Count != result.ActualCount ||
@@ -106,7 +106,8 @@ public sealed partial class AdminApiClient
         foreach (var participant in result.Participants)
         {
             // 同一名考生在一场考试里只能有一条权威参试记录。
-            if (!IsWellFormed(participant) || !byId.TryAdd(participant.ParticipationId, participant) ||
+            if (!IsWellFormed(participant) || participant.BusinessState == ParticipationBusinessState.NotParticipating ||
+                !byId.TryAdd(participant.ParticipationId, participant) ||
                 !candidateIds.Add(participant.CandidateId))
                 throw Invalid();
         }
@@ -117,7 +118,8 @@ public sealed partial class AdminApiClient
         var uncollected = new HashSet<string>(StringComparer.Ordinal);
         foreach (var participant in result.Uncollected)
         {
-            if (!IsWellFormed(participant) || !uncollected.Add(participant.ParticipationId) ||
+            if (!IsWellFormed(participant) || participant.BusinessState == ParticipationBusinessState.NotParticipating ||
+                !uncollected.Add(participant.ParticipationId) ||
                 !byId.TryGetValue(participant.ParticipationId, out var matching) ||
                 matching.ReceiptId is not null || participant.ReceiptId is not null)
                 throw Invalid();
@@ -130,6 +132,13 @@ public sealed partial class AdminApiClient
                 _ => true
             }))
             throw Invalid();
+        foreach (var conflict in result.WithdrawnDeviceConflicts)
+        {
+            if (!IsWellFormed(conflict) || conflict.BusinessState != ParticipationBusinessState.NotParticipating ||
+                conflict.ConflictDevices.Count == 0 || conflict.CollectionState != "无需回收" || conflict.ReceiptId is not null ||
+                !byId.TryAdd(conflict.ParticipationId, conflict) || !candidateIds.Add(conflict.CandidateId))
+                throw Invalid();
+        }
         return;
 
         AdminApiException Invalid() => new("INVALID_RESPONSE", message, HttpStatusCode.BadGateway);
@@ -142,7 +151,7 @@ public sealed partial class AdminApiClient
             string.IsNullOrWhiteSpace(participant.Name) || string.IsNullOrWhiteSpace(participant.ClassText) ||
             string.IsNullOrWhiteSpace(participant.AdmissionNo) || string.IsNullOrWhiteSpace(participant.ClientNumber) ||
             string.IsNullOrWhiteSpace(participant.AuthorizedDeviceId) ||
-            !Enum.IsDefined(participant.BusinessState) || participant.BusinessState == ParticipationBusinessState.NotParticipating ||
+            !Enum.IsDefined(participant.BusinessState) ||
             !Enum.IsDefined(participant.ConnectionState) ||
             participant.EntryVersion < 1 || participant.AuthorizationVersion < 1 || participant.ParticipationVersion < 1 ||
             participant.AnswerVersion < 0 || participant.InstalledPaperVersion < 0 || participant.TargetPaperVersion < 0 ||
@@ -154,7 +163,7 @@ public sealed partial class AdminApiClient
         // Page/DownloadState 允许为空（服务器可能不带这两个字段）：显示层按“未报告”呈现，
         // 这里用空条件访问，否则缺失字段会抛空引用、绕过“整份拒绝但保留上一次结果”的路径。
         if (participant.Page?.Length > 64 || participant.DownloadState?.Length > 64 ||
-            participant.CollectionState is not ("未回收" or "回收中" or "已回收"))
+            participant.CollectionState is not ("未回收" or "回收中" or "已回收" or "无需回收"))
             return false;
         if (participant.Answers.Any(pair => string.IsNullOrWhiteSpace(pair.Key) || pair.Value is null ||
                 pair.Value.OptionIds is null || !Enum.IsDefined(pair.Value.Kind) ||
