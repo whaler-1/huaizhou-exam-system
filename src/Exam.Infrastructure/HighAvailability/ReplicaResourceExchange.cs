@@ -13,11 +13,36 @@ internal sealed class ReplicaResourceExchange(string target, string owner)
         if (!Guid.TryParseExact(id, "N", out _)) throw new IOException("资源交换记录标识无效。");
         return PathBoundary.ResolveWithinRoot(Path.GetDirectoryName(target)!, target + kind + id, "资源交换路径越界。");
     }
-    internal bool Holds(string id) => DurableJsonFile.Read<Intent>(Journal, 8192) is { Committed: false } pending && pending.Id == id;
+    internal bool Holds(string id) => ReadIntent() is { Committed: false } pending && pending.Id == id;
+
+    private void FlushParent()
+    {
+        // The journal, staging directory and both versions are siblings.
+        if (OperatingSystem.IsLinux()) FileConfirmationStore.FlushLinuxDirectory(Path.GetDirectoryName(target)!);
+    }
+
+    private Intent? ReadIntent()
+    {
+        var intent = DurableJsonFile.Read<Intent>(Journal, 8192);
+        if (intent is not null) FlushParent();
+        return intent;
+    }
+
+    private async Task WriteIntentAsync(Intent intent, CancellationToken token)
+    {
+        await DurableJsonFile.WriteAsync(Journal, intent, token);
+        FlushParent();
+    }
+
+    private void DeleteIntent()
+    {
+        File.Delete(Journal);
+        FlushParent();
+    }
 
     internal async Task RecoverAsync(Func<CancellationToken, Task> verify, CancellationToken token)
     {
-        var intent = DurableJsonFile.Read<Intent>(Journal, 8192);
+        var intent = ReadIntent();
         if (intent is null) return;
         var staged = Staged(intent.Id); var previous = Previous(intent.Id);
         if (intent.Committed && intent.Owner != owner) return;
@@ -25,7 +50,7 @@ internal sealed class ReplicaResourceExchange(string target, string owner)
             throw new IOException("未决资源交换属于其他节点身份或代次。");
         if (intent.Committed) { Prune(intent); return; }
         await verify(token);
-        if (Directory.Exists(target) && FileConfirmationStore.ResourcesDigest(target) == intent.Digest)
+        if (Directory.Exists(target) && FileConfirmationStore.ResourcesDigest(target, persist: OperatingSystem.IsLinux()) == intent.Digest)
         {
             await CommitAsync(intent, token); return;
         }
@@ -54,7 +79,7 @@ internal sealed class ReplicaResourceExchange(string target, string owner)
             FileConfirmationStore.ResourcesDigest(target) == intent.PreviousDigest)
         {
             await verify(token); token.ThrowIfCancellationRequested();
-            File.Delete(Journal);
+            DeleteIntent();
             return;
         }
         // Roll back only the exact original that this intent moved. Never guess by time.
@@ -63,7 +88,8 @@ internal sealed class ReplicaResourceExchange(string target, string owner)
             await verify(token);
             token.ThrowIfCancellationRequested();
             ReplicaResourceTransfer.MoveDirectory(previous, target);
-            File.Delete(Journal);
+            FlushParent(); // Keep the recovery journal until the restored name is durable.
+            DeleteIntent();
             return;
         }
         throw new IOException("资源交换材料不完整，保留原件并等待核对。");
@@ -72,11 +98,11 @@ internal sealed class ReplicaResourceExchange(string target, string owner)
     internal async Task ExchangeAsync(string id, string digest, string previousDigest,
         Func<CancellationToken, Task> verify, CancellationToken token)
     {
-        var prior = DurableJsonFile.Read<Intent>(Journal, 8192);
+        var prior = ReadIntent();
         if (prior is { Committed: false }) throw new IOException("存在未决资源交换。");
         if (prior is not null && prior.Owner != owner) prior = null;
         var intent = new Intent(id, digest, previousDigest, owner, prior?.Id, false);
-        await DurableJsonFile.WriteAsync(Journal, intent, token);
+        await WriteIntentAsync(intent, token);
         await verify(token); token.ThrowIfCancellationRequested();
         ReplicaResourceTransfer.MoveDirectory(target, Previous(id));
         ReplicaResourceTransfer.MoveDirectory(Staged(id), target);
@@ -85,7 +111,7 @@ internal sealed class ReplicaResourceExchange(string target, string owner)
 
     private async Task CommitAsync(Intent intent, CancellationToken token)
     {
-        await DurableJsonFile.WriteAsync(Journal, intent with { Committed = true }, token);
+        await WriteIntentAsync(intent with { Committed = true }, token);
         Prune(intent);
     }
     private void Prune(Intent intent)

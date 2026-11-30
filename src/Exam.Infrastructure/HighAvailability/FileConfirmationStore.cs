@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -5,6 +6,7 @@ using System.Runtime.InteropServices;
 using Exam.Contracts.Common;
 using Exam.Contracts.HighAvailability;
 using Exam.Infrastructure.ServiceManagement;
+using Microsoft.Win32.SafeHandles;
 
 namespace Exam.Infrastructure.HighAvailability;
 
@@ -54,7 +56,9 @@ public sealed class FileConfirmationStore(string directory)
         }
     }
 
-    public ConfirmationHead? Read()
+    public ConfirmationHead? Read() => Read(syncDirectory: true);
+
+    private ConfirmationHead? Read(bool syncDirectory)
     {
         Check();
         try
@@ -67,6 +71,8 @@ public sealed class FileConfirmationStore(string directory)
             Validate(head.Record);
             if (!bytes.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(head, JsonDefaults.Create())))
                 throw new InvalidDataException("确认记录不是完整规范记录。");
+            // A different process may have renamed this head and failed before its directory sync.
+            if (syncDirectory && OperatingSystem.IsLinux()) FlushLinuxDirectory(directory);
             return head;
         }
         catch (FileNotFoundException) { return null; }
@@ -78,7 +84,7 @@ public sealed class FileConfirmationStore(string directory)
     internal async Task SaveAsync(ConfirmationHead head, CancellationToken token, VerifiedTimelineContinuation? continuation)
     {
         Check(); Validate(head.Record);
-        var previous = Read();
+        var previous = Read(syncDirectory: false);
         if (previous is not null && (previous.Record.ServerId != head.Record.ServerId ||
             previous.Record.PrimaryNodeId != head.Record.PrimaryNodeId || previous.Record.Epoch != head.Record.Epoch ||
             previous.Record.SystemIdentifier != head.Record.SystemIdentifier ||
@@ -96,7 +102,8 @@ public sealed class FileConfirmationStore(string directory)
                 FileShare.None, 4096, FileOptions.WriteThrough))
             {
                 await JsonSerializer.SerializeAsync(file, head, JsonDefaults.Create(), token);
-                await file.FlushAsync(token); file.Flush(true);
+                await file.FlushAsync(token);
+                FlushFile(file);
             }
             token.ThrowIfCancellationRequested(); Check();
             if (OperatingSystem.IsWindows())
@@ -105,7 +112,11 @@ public sealed class FileConfirmationStore(string directory)
                 if (!MoveFileEx(PathBoundary.Win32Path(temporary), PathBoundary.Win32Path(HeadPath), 1 | 8))
                     throw new IOException("持久确认记录替换失败。", Marshal.GetExceptionForHR(Marshal.GetHRForLastWin32Error()));
             }
-            else File.Move(temporary, HeadPath, true);
+            else
+            {
+                File.Move(temporary, HeadPath, true);
+                if (OperatingSystem.IsLinux()) FlushLinuxDirectory(directory);
+            }
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
@@ -113,6 +124,40 @@ public sealed class FileConfirmationStore(string directory)
     [DllImport("kernel32.dll", EntryPoint = "MoveFileExW", CharSet = CharSet.Unicode, SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool MoveFileEx(string source, string destination, int flags);
+
+    private static void FlushFile(FileStream file)
+    {
+        if (OperatingSystem.IsLinux()) FlushLinuxHandle(file.SafeFileHandle);
+        else file.Flush(true);
+    }
+
+    internal static void FlushLinuxDirectory(string directory)
+    {
+        const int closeOnExec = 1 << 19; // O_RDONLY is zero. The final "." requires a directory.
+        int descriptor = OpenLinux(Path.Combine(directory, "."), closeOnExec);
+        if (descriptor < 0)
+            throw new IOException("无法打开待同步的目录。", new Win32Exception(Marshal.GetLastPInvokeError()));
+
+        using var handle = new SafeFileHandle((nint)descriptor, ownsHandle: true);
+        FlushLinuxHandle(handle);
+    }
+
+    private static void FlushLinuxHandle(SafeFileHandle handle)
+    {
+        while (FsyncLinux(handle) < 0)
+        {
+            int error = Marshal.GetLastPInvokeError();
+            const int interrupted = 4; // EINTR
+            if (error != interrupted)
+                throw new IOException("确认数据同步到磁盘时失败。", new Win32Exception(error));
+        }
+    }
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    private static extern int OpenLinux([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+
+    [DllImport("libc", EntryPoint = "fsync", SetLastError = true)]
+    private static extern int FsyncLinux(SafeFileHandle descriptor);
 
     public static ulong Lsn(string value)
     {
@@ -156,9 +201,11 @@ public sealed class FileConfirmationStore(string directory)
                     digest.AppendData([1]);
                     using var file = new FileStream(item, FileMode.Open, persist ? FileAccess.ReadWrite : FileAccess.Read, FileShare.Read);
                     digest.AppendData(BitConverter.GetBytes(file.Length)); digest.AppendData(SHA256.HashData(file));
-                    if (persist) file.Flush(true);
+                    if (persist) FlushFile(file);
                 }
             }
+            // Persist child names, including empty directories, before their parent.
+            if (persist && OperatingSystem.IsLinux()) FlushLinuxDirectory(path);
         }
         Visit(root); return Convert.ToHexString(digest.GetHashAndReset());
     }

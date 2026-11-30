@@ -81,7 +81,7 @@ Windows 主备管理的详细配置继续参照[主备配置模板](../../sample
 
 ```powershell
 $serviceCredential = Get-Credential
-pwsh -File deploy/server/Install-WindowsServices.ps1 -DeploymentDirectory "C:\Exam" -ServiceCredential $serviceCredential
+& .\deploy\server\Install-WindowsServices.ps1 -DeploymentDirectory "C:\Exam" -ServiceCredential $serviceCredential
 ```
 
 脚本从两个 `appsettings.json` 读取服务名称，业务服务设为手动启动，管理服务设为自动启动，并授予指定账户查询、启动和停止该业务服务的权限。服务账户还需具有“作为服务登录”权限，并能读取相应证书、连接配置和资源，写入数据、日志与操作记录目录。若实际部署选用 LocalSystem，安装时显式传 `-UseLocalSystem`。
