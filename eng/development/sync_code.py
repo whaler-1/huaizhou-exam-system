@@ -18,6 +18,8 @@ PRIVATE_ROOTS = {'.git', '.artifacts', 'artifacts', '.vs', 'data', 'storage', 'b
 SOURCE_ROOTS = {'src', 'tests', 'eng', 'docs', 'schemas', 'samples', 'deploy', 'packaging', '.github'}
 SOURCE_SUFFIXES = {'.cs', '.csproj', '.props', '.targets', '.xaml', '.py', '.ps1', '.md',
                    '.yml', '.yaml', '.sql', '.sh', '.cmd', '.bat', '.manifest', '.resx', '.sln'}
+PACKAGE_LOCKS = {'packages.lock.json', 'packages.win-x64.lock.json',
+                 'packages.linux-x64.lock.json', 'packages.linux-arm64.lock.json'}
 ROOT_NAMES = {'sync-code.cmd'}
 TEST_ONLY_PREFIXES = ('tests/', 'eng/testing/', 'eng/manual-test/', '本机联调/',
                       'docs/screenshots/', 'docs/g-reporting-images/')
@@ -119,7 +121,7 @@ def source_files(root: Path) -> set[str]:
     new_code = {name for name in added if name in ROOT_NAMES or
                 Path(name).parts[0] in SOURCE_ROOTS and
                 (Path(name).suffix.lower() in SOURCE_SUFFIXES or
-                 Path(name).name in {'packages.lock.json', 'packages.win-x64.lock.json'})}
+                 Path(name).name in PACKAGE_LOCKS)}
     return {name for name in tracked | new_code if public_path(name)}
 
 

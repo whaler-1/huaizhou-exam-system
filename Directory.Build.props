@@ -10,6 +10,8 @@
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
     <RestoreLockedMode Condition="'$(ContinuousIntegrationBuild)' == 'true'">true</RestoreLockedMode>
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
+    <NuGetLockFilePath Condition="'$(RuntimeIdentifier)' == 'linux-x64' Or '$(RuntimeIdentifiers)' == 'linux-x64'">$(MSBuildProjectDirectory)/packages.linux-x64.lock.json</NuGetLockFilePath>
+    <NuGetLockFilePath Condition="'$(RuntimeIdentifier)' == 'linux-arm64' Or '$(RuntimeIdentifiers)' == 'linux-arm64'">$(MSBuildProjectDirectory)/packages.linux-arm64.lock.json</NuGetLockFilePath>
     <NuGetLockFilePath Condition="'$(RuntimeIdentifier)' == 'win-x64' Or '$(RuntimeIdentifiers)' == 'win-x64'">$(MSBuildProjectDirectory)/packages.win-x64.lock.json</NuGetLockFilePath>
   </PropertyGroup>
   <ItemGroup Condition="'$(E01SourceCommit)' != ''">

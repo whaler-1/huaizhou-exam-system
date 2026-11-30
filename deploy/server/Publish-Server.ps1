@@ -13,7 +13,7 @@ foreach ($component in @('Exam.Server', 'Exam.Management')) {
         throw "Publish to a new directory to preserve the existing deployment configuration: $output"
     }
     & dotnet publish (Join-Path $repository "src/$component/$component.csproj") `
-        --configuration Release --runtime $Runtime --self-contained true --output $output
+        --configuration Release --runtime $Runtime --self-contained true -p:RestoreLockedMode=true --output $output
     if ($LASTEXITCODE -ne 0) { throw "Publishing $component failed." }
 }
 Write-Output "Published $Runtime server programs to $destination. Configure both appsettings.json files before installing services."
