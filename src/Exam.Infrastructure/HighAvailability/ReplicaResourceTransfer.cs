@@ -208,11 +208,12 @@ public static class ReplicaResourceTransfer
                         await destination.WriteAsync(buffer.AsMemory(0, read), token);
                     }
                     if (entryBytes != entry.Length) throw new IOException("资源条目长度不符。");
-                    await destination.FlushAsync(token); destination.Flush(true);
+                    await destination.FlushAsync(token);
+                    if (!OperatingSystem.IsLinux()) destination.Flush(true);
                 }
             }
-            // Every extracted file has already been flushed to durable storage above.
-            if (FileConfirmationStore.ResourcesDigest(staged) != expectedDigest)
+            // Linux persists the files and their directory entries in the same verification pass.
+            if (FileConfirmationStore.ResourcesDigest(staged, persist: OperatingSystem.IsLinux()) != expectedDigest)
                 throw new IOException("接收资源与活动节点版本不同。");
             // A lost success response may resend the same snapshot. Keep the current copy
             // and its previous-version directory instead of accumulating identical copies.
