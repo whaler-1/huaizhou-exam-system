@@ -29,25 +29,40 @@ foreach ($path in @((Join-Path $serverDirectory 'Exam.Server.exe'), (Join-Path $
 }
 $account = @{}
 if ($PSCmdlet.ParameterSetName -eq 'Account') { $account.Credential = $ServiceCredential }
-New-Service -Name $businessName -BinaryPathName ('"' + (Join-Path $serverDirectory 'Exam.Server.exe') + '"') `
-    -DisplayName 'Huaizhou Exam Business' -StartupType Manual @account | Out-Null
-New-Service -Name $managementName -BinaryPathName ('"' + (Join-Path $managementDirectory 'Exam.Management.exe') + '"') `
-    -DisplayName 'Huaizhou Exam Management' -StartupType Automatic @account | Out-Null
-
-# Permit the selected management account to query/start/stop only the configured business service.
-# Other existing service permissions are preserved.
+$sc = Join-Path $env:SystemRoot 'System32/sc.exe'
 if ($PSCmdlet.ParameterSetName -eq 'Account') {
     $sid = ([Security.Principal.NTAccount]::new($ServiceCredential.UserName)).Translate([Security.Principal.SecurityIdentifier])
-    $sc = Join-Path $env:SystemRoot 'System32/sc.exe'
-    $lines = & $sc sdshow $businessName
-    if ($LASTEXITCODE -ne 0) { throw 'Unable to read the business service permissions.' }
-    $sddl = ($lines | Where-Object { $_ -match '^D:' } | Select-Object -First 1).Trim()
-    $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($sddl)
-    $ace = [Security.AccessControl.CommonAce]::new([Security.AccessControl.AceFlags]::None,
-        [Security.AccessControl.AceQualifier]::AccessAllowed, 0x34, $sid, $false, $null)
-    $descriptor.DiscretionaryAcl.InsertAce(0, $ace)
-    & $sc sdset $businessName $descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::All) | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Unable to grant business service control to the management account.' }
+}
+$created = [Collections.Generic.List[string]]::new()
+try {
+    $service = New-Service -Name $businessName -BinaryPathName ('"' + (Join-Path $serverDirectory 'Exam.Server.exe') + '"') `
+        -DisplayName "Huaizhou Exam Business ($businessName)" -StartupType Manual @account
+    $created.Add($businessName)
+    $service.Dispose()
+    $service = New-Service -Name $managementName -BinaryPathName ('"' + (Join-Path $managementDirectory 'Exam.Management.exe') + '"') `
+        -DisplayName "Huaizhou Exam Management ($managementName)" -StartupType Automatic @account
+    $created.Add($managementName)
+    $service.Dispose()
+
+    # Grant the management account query/start/stop rights on this business service.
+    if ($PSCmdlet.ParameterSetName -eq 'Account') {
+        $lines = & $sc sdshow $businessName
+        if ($LASTEXITCODE -ne 0) { throw 'Unable to read the business service permissions.' }
+        $sddl = ($lines | Where-Object { $_ -match '^D:' } | Select-Object -First 1).Trim()
+        $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($sddl)
+        $ace = [Security.AccessControl.CommonAce]::new([Security.AccessControl.AceFlags]::None,
+            [Security.AccessControl.AceQualifier]::AccessAllowed, 0x34, $sid, $false, $null)
+        $descriptor.DiscretionaryAcl.InsertAce(0, $ace)
+        & $sc sdset $businessName $descriptor.GetSddlForm([Security.AccessControl.AccessControlSections]::All) | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Unable to grant business service control to the management account.' }
+    }
+} catch {
+    for ($index = $created.Count - 1; $index -ge 0; $index--) {
+        $name = $created[$index]
+        & $sc delete $name | Out-Null
+        if ($LASTEXITCODE -ne 0) { Write-Warning "Failed to undo the installation of $name (Windows exit $LASTEXITCODE)." }
+    }
+    throw
 }
 Write-Output "Installed $businessName (manual) and $managementName (automatic), without starting them."
 Write-Output 'The service account needs Log on as a service and access to configured certificates, database, resources, state and log paths.'
