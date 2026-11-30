@@ -3,6 +3,7 @@ using System.Text.Json;
 using Exam.Application.Activation;
 using Exam.Contracts.Commands;
 using Exam.Contracts.Common;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace Exam.Server.Runtime;
 
@@ -162,7 +163,8 @@ public sealed class ExamApiAccessMiddleware(RequestDelegate next, BusinessRecove
 
     private static async Task<bool> HasMatchingAuditActorAsync(HttpContext context, string operatorId)
     {
-        if (!context.Request.HasJsonContentType())
+        if (!context.Request.HasJsonContentType() ||
+            context.Features.Get<IHttpRequestBodyDetectionFeature>() is { CanHaveBody: false })
         {
             return true;
         }
