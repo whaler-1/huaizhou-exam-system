@@ -13,20 +13,20 @@
 | COV-007 | 停用 | src/Exam.Admin/ViewModels/OperatorAccountsViewModel.cs | operators disable | 入口已实现；模块验证由对应 profile 报告核对 |
 | COV-008 | 启用 | src/Exam.Admin/ViewModels/OperatorAccountsViewModel.cs | operators enable | 入口已实现；模块验证由对应 profile 报告核对 |
 | COV-009 | 状态 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management status | GUI与CLI已接独立管理宿主；权限、固定目标及原请求核对沿用同一服务 |
-| COV-010 | 配置读取 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management configuration | GUI与CLI已接独立管理宿主；权限、固定目标及原请求核对沿用同一服务 |
+| COV-010 | 配置读取 | 管理页显示节点地址和运行状态 | management configuration | 完整部署配置可用 CLI 读取 |
 | COV-011 | 启动 | GUI不提供入口 | management start | 正式管理API与CLI保留启停，权限、固定目标及原请求核对继续生效 |
 | COV-012 | 停止 | GUI不提供入口 | management stop | 正式管理API与CLI保留启停，权限、固定目标及原请求核对继续生效 |
 | COV-013 | 状态检测 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management checks | GUI与CLI已接独立管理宿主；权限、固定目标及原请求核对沿用同一服务 |
-| COV-014 | 配置写入 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management configure | GUI与CLI已接独立管理宿主；权限、固定目标及原请求核对沿用同一服务 |
+| COV-014 | 配置写入 | 由管理 API 或 CLI 操作 | management configure | 停业务后按已读取的配置版本保存 |
 | COV-015 | 管理日志 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management logs | GUI与CLI已接独立管理宿主；权限、固定目标及原请求核对沿用同一服务 |
 | COV-016 | 运行日志 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management runtime-logs | GUI与CLI已接独立管理宿主；权限、固定目标及原请求核对沿用同一服务 |
-| COV-017 | 备份 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management backup | GUI与CLI已接独立管理宿主；权限、固定目标及原请求核对沿用同一服务 |
-| COV-018 | 隔离恢复 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management restore | GUI与CLI已接独立管理宿主；权限、固定目标及原请求核对沿用同一服务 |
+| COV-017 | 备份 | 管理页显示自动备份情况 | management backup | 立即建立指定备份可使用 CLI |
+| COV-018 | 隔离恢复 | 由管理 API 或 CLI 操作 | management restore | 在隔离恢复目录核对备份和已确认的数据 |
 | COV-019 | 查询请求处理状态 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management operation | GUI 保留后台原请求核对，不显示请求编号输入、手工查询按钮和顶部处理状态；人工查询由管理 API 或 CLI 提供 |
-| COV-020 | 同步状态 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management ha-status | GUI与CLI已接主备协调；读取实际状态并保留持久请求和安全确认 |
-| COV-021 | 自动单节点持久确认 | 无需操作；管理页显示实际保护状态 | management ha-status | 备机缺席时自动本机持久保存，取消应急按钮；旧 emergency 路由拒绝新应急请求 |
-| COV-022 | 接管 | src/Exam.Admin/ServiceManagement/ServiceManagementView.xaml | management takeover | 登录页可独立进入管理；醒目接管按钮要求真实隔离旧主，保持原请求，完成提升后自动启动业务 |
-| COV-023 | 主节点重建 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management rebuild / management reprotect | GUI与CLI已接主备协调；读取实际状态并保留持久请求和安全确认 |
+| COV-020 | 同步状态 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management ha-status | 管理页显示当前是本机持久保存，还是主备均已确认写入 |
+| COV-021 | 自动单节点持久确认 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management ha-status | 备机离线时主机自动在本机持久保存，管理页显示当前保护状态 |
+| COV-022 | 接管 | src/Exam.Admin/ServiceManagement/ServiceManagementView.xaml | management takeover | 先隔离旧主，在管理页或 CLI 发起接管，备机提升后自动启动业务 |
+| COV-023 | 主节点重建 | src/Exam.Admin/ServiceManagement/ServiceManagementViewModel.cs | management rebuild / management reprotect | 旧主从当前主机重建数据库、补齐资源并作为备机重新加入，追平后恢复双份保护 |
 | COV-024 | 连接与每日编号 | src/Exam.Student/Views/LoginPage.xaml | 不适用，学生端仅提供 GUI | 无需批准直接登录，同一设备当天沿用编号，次日重分 |
 | COV-025 | 学生端连接状态 | src/Exam.Admin/ViewModels/ActivationRoomViewModel.cs | devices list / devices show | 查看学生端信息、当前考生和连接状态，无学生设备批准组件 |
 | COV-026 | 设备编号查询 | src/Exam.Admin/ViewModels/ActivationRoomViewModel.cs | devices list / devices show / devices history | 权威设备目录、编号精确查询与转组历史已接GUI/CLI |

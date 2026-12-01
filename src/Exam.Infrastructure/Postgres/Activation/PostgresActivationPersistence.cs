@@ -15,6 +15,17 @@ namespace Exam.Infrastructure.Postgres.Activation;
 /// </summary>
 public sealed class PostgresActivationPersistence(NpgsqlDataSource dataSource) : IActivationPersistence
 {
+    public async ValueTask<string?> FindActiveCredentialAsync(string deviceId, CancellationToken cancellationToken = default)
+    {
+        // Authenticate against the current row without holding a write lock during credential verification.
+        await using var command = dataSource.CreateCommand("""
+            SELECT protected_credential FROM exam.activation_devices
+             WHERE device_id = @device_id AND activation_status = 'active'
+            """);
+        command.Parameters.AddWithValue("device_id", deviceId);
+        return (string?)await command.ExecuteScalarAsync(cancellationToken);
+    }
+
     public async ValueTask<T> ExecuteTransactionAsync<T>(
         Func<IActivationTransaction, T> operation,
         CancellationToken cancellationToken = default)

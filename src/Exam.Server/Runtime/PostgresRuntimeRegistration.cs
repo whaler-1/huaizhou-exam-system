@@ -81,7 +81,8 @@ public static class PostgresRuntimeRegistration
         services.AddSingleton<PostgresFailoverStateStore>();
 
         services.AddSingleton<IActivationPersistence, PostgresActivationPersistence>();
-        services.AddSingleton<IDeviceCredentialProtector, Pbkdf2DeviceCredentialProtector>();
+        services.AddSingleton<IDeviceCredentialProtector>(_ =>
+            new CachedDeviceCredentialProtector(new Pbkdf2DeviceCredentialProtector()));
         services.AddSingleton<ActivationService>();
         services.AddSingleton<IDeviceCredentialValidator>(provider =>
             provider.GetRequiredService<ActivationService>());

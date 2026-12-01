@@ -8,9 +8,10 @@ namespace Exam.Infrastructure.ServiceManagement;
 public sealed class ProtectedRuntimeLogWriter
 {
     private const long MaximumBytes = 8 * 1024 * 1024;
+    // Independent management callbacks can open the same file in the same process.
+    private static readonly object WriteGate = new();
     private readonly string _path;
     private readonly string _source;
-    private readonly object _gate = new();
 
     public ProtectedRuntimeLogWriter(string path, string source = "business")
     {
@@ -26,7 +27,7 @@ public sealed class ProtectedRuntimeLogWriter
         if (level is not ("Warning" or "Error" or "Critical") || !ValidCategory(category)) return;
         var entry = new ProtectedRuntimeLogEntry(DateTimeOffset.UtcNow, _source, level, category, eventId);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(entry, JsonDefaults.Create());
-        lock (_gate)
+        lock (WriteGate)
         {
             try
             {

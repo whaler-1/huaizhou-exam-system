@@ -145,19 +145,19 @@ public static class ManagementEntryPoint
                 return new(options);
             }
             var backups = new DeferredBackupCoordinator(CreateBackups);
-            IStartupReadinessProbe Preflight(string? target = null, bool allowStandby = false) => new CompositeStartupReadinessProbe([
-                new LocalStorageStartupReadinessProbe(long.TryParse(configuration["Management:MinimumAvailableBytes"], out var minimumBytes) ? minimumBytes : 1024L * 1024 * 1024),
-                new DeferredReadinessProbe(() => new NodeCertificateStartupReadinessProbe(NodeCertificate())),
-                new DeferredReadinessProbe(() => new ManagementDatabaseStartupProbe(target ?? SelectedConnection(), CurrentEpoch(), inspectStandby: allowStandby)),
-                new DeferredReadinessProbe(() => new ConfiguredRecoveryReadinessProbe(target ?? SelectedConnection(), NodeCertificate())),
-                new BackupIntegrityStartupReadinessProbe(() => new PostgresBackupCoordinator(new PostgresBackupOptions(
+            var storage = new LocalStorageStartupReadinessProbe(long.TryParse(configuration["Management:MinimumAvailableBytes"], out var minimumBytes) ? minimumBytes : 1024L * 1024 * 1024);
+            var nodeCertificateCheck = new DeferredReadinessProbe(() => new NodeCertificateStartupReadinessProbe(NodeCertificate()));
+            var backupIntegrity = new BackupIntegrityStartupReadinessProbe(() => new PostgresBackupCoordinator(new PostgresBackupOptions(
                     Required("Backup:PostgresBinDirectory"), "", Required("Backup:AllowedBackupRoot"), "", "", "",
                     TimeSpan.FromMinutes(configuration.GetValue("Backup:ToolTimeoutMinutes", 60))), new ExternalProcessRunner()),
-                    configuration["Backup:StartupVerificationDirectory"], configuration["Backup:StartupVerificationBackupId"])
-            ]);
+                    configuration["Backup:StartupVerificationDirectory"], configuration["Backup:StartupVerificationBackupId"]);
             ServerCertificateSource NodeCertificate() => new(SelectedConfiguration("PackageSecurity:CertificateThumbprint"),
                 SelectedConfiguration("PackageSecurity:CertificatePath"), SelectedConfiguration("PackageSecurity:CertificatePassword"));
-            var preflight = Preflight(allowStandby: true);
+            var preflight = new CompositeStartupReadinessProbe([storage, nodeCertificateCheck,
+                new DeferredReadinessProbe(() => new ManagementDatabaseStartupProbe(SelectedConnection(), CurrentEpoch(), inspectStandby: true)),
+                new DeferredReadinessProbe(() => new ConfiguredRecoveryReadinessProbe(SelectedConnection(), NodeCertificate())), backupIntegrity]);
+            // The working-copy probe already checks the recovery database and its published materials.
+            var recoveryHostChecks = new CompositeStartupReadinessProbe([storage, nodeCertificateCheck, backupIntegrity]);
             async Task<StartupCheckResult> ConfirmedState(ServiceConfiguration expected, RecoveryWorkingCopy working, CancellationToken token)
             {
                 var original = await new PostgresRecoveryStateComparison(SelectedRequired("ConnectionStrings:Exam"),
@@ -204,14 +204,14 @@ public static class ManagementEntryPoint
                         var working = await CreateBackups().FindPreparedRecoveryWorkingCopyAsync(request, Required("Recovery:WorkingRoot"), token)
                             ?? throw new IOException("恢复工作副本尚未准备。");
                         var checks = (await new PostgresWorkingCopyReadinessProbe(SelectedRequired("ConnectionStrings:Exam"),
-                            Required("ConnectionStrings:ExamRecovery"), SelectedConfiguration("PackageSecurity:CertificateThumbprint") ?? "", CurrentEpoch())
+                            Required("ConnectionStrings:ExamRecovery"), NodeCertificate(), CurrentEpoch())
                             .RunAsync(serviceConfiguration, working, token)).ToList();
                         if (ArchiveReplay() is { } replay)
                             checks.Add(await replay.VerifyReplayedAsync(working, request, Required("ConnectionStrings:ExamRecovery"), token));
                         if (!string.IsNullOrWhiteSpace(configuration["Recovery:SelectionPath"]))
                         {
                             checks.Add(await ConfirmedState(serviceConfiguration, working, token));
-                            checks.AddRange((await Preflight(Required("ConnectionStrings:ExamRecovery")).RunAsync(serviceConfiguration, token))
+                            checks.AddRange((await recoveryHostChecks.RunAsync(serviceConfiguration, token))
                                 .Select(check => check with { Name = "activation-" + check.Name }));
                         }
                         return checks;
@@ -249,7 +249,7 @@ public static class ManagementEntryPoint
                          File.Exists(Path.Combine(working.WorkingDirectory, "wal-recovery.json")))) return null;
                     var expected = await store.LoadAsync(token);
                     var checks = await new PostgresWorkingCopyReadinessProbe(SelectedRequired("ConnectionStrings:Exam"),
-                        Required("ConnectionStrings:ExamRecovery"), SelectedConfiguration("PackageSecurity:CertificateThumbprint") ?? "", CurrentEpoch())
+                        Required("ConnectionStrings:ExamRecovery"), NodeCertificate(), CurrentEpoch())
                         .RunAsync(expected, working, token);
                     if (!checks.Any(c => c.Name == "recovery-target" && c.Passed && c.BlocksWrites) ||
                         checks.Any(c => !c.Passed && c.BlocksWrites) ||
