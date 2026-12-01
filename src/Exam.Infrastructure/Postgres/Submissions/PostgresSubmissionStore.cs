@@ -76,17 +76,12 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
         await using var transaction = await connection.BeginTransactionAsync(
             IsolationLevel.ReadCommitted,
             cancellationToken);
-        await AcquireAdvisoryLockAsync(
-            connection,
-            transaction,
-            $"progress-request:{request.RequestId}",
-            cancellationToken);
-
-        var replay = await FindIdempotencyAsync<ProgressPersistenceResult>(
+        var replay = await LockAndFindIdempotencyAsync<ProgressPersistenceResult>(
             connection,
             transaction,
             "exam.progress_idempotency",
             request.RequestId,
+            $"progress-request:{request.RequestId}",
             cancellationToken);
         if (replay is not null)
         {
@@ -147,33 +142,24 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
         }
         else
         {
-            var current = await FindProgressAsync(
-                connection,
-                transaction,
+            var progress = new PersistedProgress(
+                request.ExamId,
+                request.CandidateId,
                 request.ParticipationId,
-                true,
-                cancellationToken);
-            if (current is not null && request.AnswerVersion <= current.AnswerVersion)
-            {
-                result = new ProgressPersistenceResult(ProgressPersistenceStatus.VersionConflict, current);
-            }
-            else
-            {
-                var progress = new PersistedProgress(
-                    request.ExamId,
-                    request.CandidateId,
-                    request.ParticipationId,
-                    request.EntryVersion,
-                    request.DeviceId,
-                    request.AuthorizationVersion,
-                    request.AnswerVersion,
-                    request.PaperVersion,
-                    PersistedProgress.FreezeAnswers(request.Answers),
-                    request.CurrentQuestionId,
-                    persistedAt);
-                await UpsertProgressAsync(connection, transaction, progress, cancellationToken);
-                result = new ProgressPersistenceResult(ProgressPersistenceStatus.Saved, progress);
-            }
+                request.EntryVersion,
+                request.DeviceId,
+                request.AuthorizationVersion,
+                request.AnswerVersion,
+                request.PaperVersion,
+                PersistedProgress.FreezeAnswers(request.Answers),
+                request.CurrentQuestionId,
+                persistedAt);
+            // The conditional upsert checks the version while holding the row lock.
+            // Only a stale client needs the previously stored answers in its response.
+            result = await TryUpsertProgressAsync(connection, transaction, progress, cancellationToken)
+                ? new ProgressPersistenceResult(ProgressPersistenceStatus.Saved, progress)
+                : new ProgressPersistenceResult(ProgressPersistenceStatus.VersionConflict,
+                    await FindProgressAsync(connection, transaction, request.ParticipationId, true, cancellationToken));
         }
 
         await InsertIdempotencyAsync(
@@ -201,17 +187,12 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
         await using var transaction = await connection.BeginTransactionAsync(
             IsolationLevel.ReadCommitted,
             cancellationToken);
-        await AcquireAdvisoryLockAsync(
-            connection,
-            transaction,
-            $"submission-request:{request.RequestId}",
-            cancellationToken);
-
-        var replay = await FindIdempotencyAsync<SubmissionPersistenceResult>(
+        var replay = await LockAndFindIdempotencyAsync<SubmissionPersistenceResult>(
             connection,
             transaction,
             "exam.submission_idempotency",
             request.RequestId,
+            $"submission-request:{request.RequestId}",
             cancellationToken);
         if (replay is not null)
         {
@@ -238,16 +219,7 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
 
         // These locks cover races where different request ids target the same immutable
         // submission id or the same exam/candidate unique key.
-        await AcquireAdvisoryLockAsync(
-            connection,
-            transaction,
-            $"submission-id:{request.SubmissionId}",
-            cancellationToken);
-        await AcquireAdvisoryLockAsync(
-            connection,
-            transaction,
-            $"submission-candidate:{request.ExamId}\u001f{request.CandidateId}",
-            cancellationToken);
+        await LockSubmissionKeysAsync(connection, transaction, request, cancellationToken);
 
         var authorization = await FindAuthorizationAsync(
             connection,
@@ -270,14 +242,14 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
         }
         else
         {
-            var sameId = await FindSubmissionByIdAsync(
+            var existing = await FindExistingSubmissionAsync(
                 connection,
                 transaction,
-                request.SubmissionId,
+                request,
                 cancellationToken);
-            if (sameId is not null &&
-                (!string.Equals(sameId.ExamId, request.ExamId, StringComparison.Ordinal) ||
-                 !string.Equals(sameId.CandidateId, request.CandidateId, StringComparison.Ordinal)))
+            if (existing is not null &&
+                (!string.Equals(existing.ExamId, request.ExamId, StringComparison.Ordinal) ||
+                 !string.Equals(existing.CandidateId, request.CandidateId, StringComparison.Ordinal)))
             {
                 result = new SubmissionPersistenceResult(
                     SubmissionPersistenceStatus.SubmissionIdConflict,
@@ -285,12 +257,6 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
             }
             else
             {
-                var existing = await FindSubmissionAsync(
-                    connection,
-                    transaction,
-                    request.ExamId,
-                    request.CandidateId,
-                    cancellationToken);
                 if (existing is not null)
                 {
                     result = new SubmissionPersistenceResult(
@@ -484,10 +450,10 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
         return await reader.ReadAsync(cancellationToken) ? ReadSubmission(reader) : null;
     }
 
-    private static async ValueTask<FinalSubmission?> FindSubmissionByIdAsync(
+    private static async ValueTask<FinalSubmission?> FindExistingSubmissionAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
-        string submissionId,
+        SubmitFinalAnswersRequest request,
         CancellationToken cancellationToken)
     {
         const string sql = """
@@ -495,10 +461,14 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
                    authorization_version, paper_version, frozen_answers, received_at,
                    receipt_id, grading_version
               FROM exam.final_submissions
-             WHERE submission_id = @submission_id;
+             WHERE submission_id = @submission_id OR (exam_id = @exam_id AND candidate_id = @candidate_id)
+             ORDER BY (submission_id = @submission_id) DESC
+             LIMIT 1;
             """;
         await using var command = new NpgsqlCommand(sql, connection, transaction);
-        command.Parameters.AddWithValue("submission_id", NpgsqlDbType.Text, submissionId);
+        command.Parameters.AddWithValue("submission_id", NpgsqlDbType.Text, request.SubmissionId);
+        command.Parameters.AddWithValue("exam_id", NpgsqlDbType.Text, request.ExamId);
+        command.Parameters.AddWithValue("candidate_id", NpgsqlDbType.Text, request.CandidateId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         return await reader.ReadAsync(cancellationToken) ? ReadSubmission(reader) : null;
     }
@@ -520,7 +490,7 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
         return (bool)(await command.ExecuteScalarAsync(cancellationToken) ?? false);
     }
 
-    private static async ValueTask UpsertProgressAsync(
+    private static async ValueTask<bool> TryUpsertProgressAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         PersistedProgress progress,
@@ -569,11 +539,7 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
             "last_synced_at",
             NpgsqlDbType.TimestampTz,
             progress.LastSyncedAt);
-        var affected = await command.ExecuteNonQueryAsync(cancellationToken);
-        if (affected != 1)
-        {
-            throw new DBConcurrencyException("答题版本在事务内发生了意外变化。");
-        }
+        return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
     }
 
     private static async ValueTask InsertSubmissionAsync(
@@ -656,22 +622,28 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async ValueTask<(RequestIdentity Identity, TResult Result)?> FindIdempotencyAsync<TResult>(
+    private static async ValueTask<(RequestIdentity Identity, TResult Result)?> LockAndFindIdempotencyAsync<TResult>(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
         string tableName,
         string requestId,
+        string lockKey,
         CancellationToken cancellationToken)
         where TResult : class
     {
-        var sql = $"""
+        // Separate READ COMMITTED statements give the lookup a fresh snapshot after the lock is granted.
+        // Sending them in a batch avoids an extra round trip for every progress update and submission.
+        await using var batch = new NpgsqlBatch(connection, transaction);
+        batch.BatchCommands.Add(AdvisoryLockCommand(lockKey));
+        var lookup = new NpgsqlBatchCommand($"""
             SELECT exam_id, candidate_id, participation_id, device_id, result_payload
               FROM {tableName}
              WHERE request_id = @request_id;
-            """;
-        await using var command = new NpgsqlCommand(sql, connection, transaction);
-        command.Parameters.AddWithValue("request_id", NpgsqlDbType.Text, requestId);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            """);
+        lookup.Parameters.AddWithValue("request_id", NpgsqlDbType.Text, requestId);
+        batch.BatchCommands.Add(lookup);
+        await using var reader = await batch.ExecuteReaderAsync(cancellationToken);
+        await reader.NextResultAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
@@ -720,16 +692,23 @@ public sealed class PostgresSubmissionStore : ISubmissionStore
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    private static async ValueTask AcquireAdvisoryLockAsync(
+    private static NpgsqlBatchCommand AdvisoryLockCommand(string key)
+    {
+        var command = new NpgsqlBatchCommand("SELECT pg_advisory_xact_lock(hashtextextended(@lock_key, 0))");
+        command.Parameters.AddWithValue("lock_key", NpgsqlDbType.Text, key);
+        return command;
+    }
+
+    private static async ValueTask LockSubmissionKeysAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
-        string lockKey,
+        SubmitFinalAnswersRequest request,
         CancellationToken cancellationToken)
     {
-        const string sql = "SELECT pg_advisory_xact_lock(hashtextextended(@lock_key, 0));";
-        await using var command = new NpgsqlCommand(sql, connection, transaction);
-        command.Parameters.AddWithValue("lock_key", NpgsqlDbType.Text, lockKey);
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        await using var batch = new NpgsqlBatch(connection, transaction);
+        batch.BatchCommands.Add(AdvisoryLockCommand($"submission-id:{request.SubmissionId}"));
+        batch.BatchCommands.Add(AdvisoryLockCommand($"submission-candidate:{request.ExamId}\u001f{request.CandidateId}"));
+        await batch.ExecuteNonQueryAsync(cancellationToken);
     }
 
     private static void AddAuthorizationParameters(

@@ -1,6 +1,7 @@
 using Exam.Contracts.ServiceManagement;
 using Exam.Application.ServiceManagement;
 using Exam.Infrastructure.Postgres;
+using Exam.Infrastructure.Security;
 using Npgsql;
 using System.Text.Json;
 
@@ -8,9 +9,15 @@ namespace Exam.Infrastructure.ServiceManagement;
 
 /// <summary>Verifies the actual isolated database location before running domain checks against that database.</summary>
 public sealed class PostgresWorkingCopyReadinessProbe(string originalConnectionString, string recoveryConnectionString,
-    string certificateThumbprint, long expectedEpoch, IStartupReadinessProbe? recoveryReadiness = null,
+    ServerCertificateSource certificateSource, long expectedEpoch, IStartupReadinessProbe? recoveryReadiness = null,
     NpgsqlDataSource? actualSource = null)
 {
+    public PostgresWorkingCopyReadinessProbe(string originalConnectionString, string recoveryConnectionString,
+        string certificateThumbprint, long expectedEpoch, IStartupReadinessProbe? recoveryReadiness = null,
+        NpgsqlDataSource? actualSource = null)
+        : this(originalConnectionString, recoveryConnectionString, new ServerCertificateSource(certificateThumbprint),
+            expectedEpoch, recoveryReadiness, actualSource) { }
+
     // PostgreSQL control paths on Windows can contain native ACP bytes even in a UTF-8 database.
     // Decode before the exact path/port/system checks; an encoding mismatch never skips ownership checks.
     private static string DecodeControlPath(string hexadecimal)
@@ -71,7 +78,7 @@ public sealed class PostgresWorkingCopyReadinessProbe(string originalConnectionS
             }
             var checks = new List<StartupCheckResult> { new("recovery-target", true, "实际数据库、端口及独立工作目录已核实。", true) };
             checks.AddRange(await new ManagementDatabaseStartupProbe(recoveryConnectionString, expectedEpoch).RunAsync(configuration, cancellationToken));
-            checks.AddRange(await (recoveryReadiness ?? new ConfiguredRecoveryReadinessProbe(recoveryConnectionString, certificateThumbprint))
+            checks.AddRange(await (recoveryReadiness ?? new ConfiguredRecoveryReadinessProbe(recoveryConnectionString, certificateSource))
                 .RunAsync(configuration, cancellationToken));
             return checks;
         }

@@ -5,6 +5,10 @@ namespace Exam.Application.Activation;
 
 public interface IActivationPersistence
 {
+    ValueTask<string?> FindActiveCredentialAsync(string deviceId, CancellationToken cancellationToken = default) =>
+        ExecuteTransactionAsync(transaction => transaction.FindDevice(deviceId) is { Status: ActivationStatus.Active } device
+            ? device.ProtectedCredential : null, cancellationToken);
+
     ValueTask<T> ExecuteTransactionAsync<T>(
         Func<IActivationTransaction, T> operation,
         CancellationToken cancellationToken = default);

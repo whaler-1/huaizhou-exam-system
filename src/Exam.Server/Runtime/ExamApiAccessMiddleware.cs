@@ -220,9 +220,10 @@ public sealed class ExamApiAccessMiddleware(RequestDelegate next, BusinessRecove
                     context.Request.Body,
                     cancellationToken: context.RequestAborted);
                 if (document.RootElement.ValueKind != JsonValueKind.Object ||
-                    (document.RootElement.TryGetProperty("deviceId", out var bodyDevice) &&
-                     (bodyDevice.ValueKind != JsonValueKind.String ||
-                      !string.Equals(bodyDevice.GetString(), deviceId, StringComparison.Ordinal))))
+                    document.RootElement.EnumerateObject().Any(field =>
+                        field.Name.Equals("deviceId", StringComparison.OrdinalIgnoreCase) &&
+                        (field.Value.ValueKind != JsonValueKind.String ||
+                         !string.Equals(field.Value.GetString(), deviceId, StringComparison.Ordinal))))
                 {
                     return null;
                 }

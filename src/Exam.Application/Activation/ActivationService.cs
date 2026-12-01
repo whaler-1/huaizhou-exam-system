@@ -269,36 +269,30 @@ public sealed class ActivationService(
             }), cancellationToken);
     }
 
-    public ValueTask<bool> ValidateActiveDeviceAsync(
+    public async ValueTask<bool> ValidateActiveDeviceAsync(
         string deviceId,
         string credential,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(deviceId) || string.IsNullOrWhiteSpace(credential))
         {
-            return ValueTask.FromResult(false);
+            return false;
         }
 
-        return persistence.ExecuteTransactionAsync(transaction =>
-        {
-            var device = transaction.FindDevice(deviceId);
-            return device is { Status: ActivationStatus.Active } &&
-                   credentialProtector.Verify(credential, device.ProtectedCredential);
-        }, cancellationToken);
+        var protectedCredential = await persistence.FindActiveCredentialAsync(deviceId, cancellationToken);
+        return protectedCredential is not null && credentialProtector.Verify(credential, protectedCredential);
     }
 
-    public ValueTask<bool> IsActiveDeviceAsync(
+    public async ValueTask<bool> IsActiveDeviceAsync(
         string deviceId,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(deviceId))
         {
-            return ValueTask.FromResult(false);
+            return false;
         }
 
-        return persistence.ExecuteTransactionAsync(
-            transaction => transaction.FindDevice(deviceId) is { Status: ActivationStatus.Active },
-            cancellationToken);
+        return await persistence.FindActiveCredentialAsync(deviceId, cancellationToken) is not null;
     }
 
     public ValueTask<ActivationResult?> FindDeviceAsync(
