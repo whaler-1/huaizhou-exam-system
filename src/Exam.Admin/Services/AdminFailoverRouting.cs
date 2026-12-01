@@ -92,9 +92,20 @@ public sealed partial class AdminApiClient
 
     private async Task LearnRoutesAsync(CancellationToken token)
     {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        deadline.CancelAfter(TimeSpan.FromSeconds(5));
         ActivatedServerTopology topology;
-        try { topology = await SendAsync<ActivatedServerTopology>(HttpMethod.Get, "api/v1/operators/server-topology", null, token); }
+        try { topology = await SendAsync<ActivatedServerTopology>(HttpMethod.Get, "api/v1/operators/server-topology", null, deadline.Token); }
         catch (AdminApiException error) when (error.StatusCode == HttpStatusCode.NotFound) { return; }
+        catch (HttpRequestException) { return; }
+        catch (OperationCanceledException) when (!token.IsCancellationRequested) { return; }
+        catch (AdminApiException error) when ((int)error.StatusCode >= 500 && error.Code.StartsWith("HTTP_", StringComparison.Ordinal)) { return; }
+        token.ThrowIfCancellationRequested();
+        RememberRoutes(topology);
+    }
+
+    private void RememberRoutes(ActivatedServerTopology topology)
+    {
         if (topology.ServerId != _serverId || topology.Nodes is not { Count: >= 1 and <= 2 } || _httpClient.BaseAddress is not { } connected)
             throw new IOException("主备连接信息与当前服务器不一致。");
         var saved = _trustedRoutes;
@@ -130,7 +141,7 @@ public sealed partial class AdminApiClient
             try
             {
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(discovery.Token);
-                deadline.CancelAfter(ManagementTimeouts.Read);
+                deadline.CancelAfter(TimeSpan.FromSeconds(15));
                 using var client = CreateRoutedClient(routes);
                 using var response = await client.GetAsync(new Uri(route.Address, "api/v1/commands/time"), deadline.Token);
                 if (!response.IsSuccessStatusCode) return null;
@@ -186,8 +197,11 @@ public sealed partial class AdminApiClient
             // A different login can complete while the credential-free probes are in
             // flight. Its token must never be sent to this session's former servers.
             if (identity != _identityGeneration) return false;
-            if (active is null) { _nextRouteAttempt = Environment.TickCount64 + 3000; return false; }
-            if (active.Value.Route.Address == _httpClient.BaseAddress && active.Value.Epoch <= _serverEpoch) return false;
+            if (active is null || active.Value.Route.Address == _httpClient.BaseAddress && active.Value.Epoch <= _serverEpoch)
+            {
+                _nextRouteAttempt = Environment.TickCount64 + 3000;
+                return false;
+            }
             var candidate = CreateRoutedClient(routes);
             try
             {

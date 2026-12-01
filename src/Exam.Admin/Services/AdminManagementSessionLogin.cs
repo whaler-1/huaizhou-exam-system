@@ -25,6 +25,9 @@ public sealed partial class AdminApiClient
             throw new HttpRequestException("当前活动主机的考务服务尚未恢复。");
         Configure(address.AbsoluteUri, session.Session.Token, account.Username);
         _serverId = envelope.ServerId; _nodeId = envelope.NodeId; _serverEpoch = envelope.ServerEpoch; _account = account;
+        var authenticatedGeneration = Generation;
         await LearnRoutesAsync(token);
+        token.ThrowIfCancellationRequested();
+        EnsureCurrentConnection(authenticatedGeneration);
     }
 }

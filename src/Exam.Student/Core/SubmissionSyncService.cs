@@ -1,6 +1,7 @@
 using System.IO;
 using System.Net.Http;
 using Exam.Contracts.Common;
+using Exam.Contracts.Participation;
 using Exam.Contracts.Submissions;
 
 namespace Exam.Student.Core;
@@ -14,7 +15,7 @@ public sealed record SubmissionSyncStatusChangedEventArgs(SubmissionSyncPhase Ph
 
 /// <summary>
 /// 上传已在本地落盘的完整快照，重试及进程恢复始终使用其原请求标识。
-/// 网络写入串行；Confirmed/Blocked 为终态。只有匹配且已在本机保留的服务器回执才能确认成功。
+/// 答案写入串行，失焦和复核记录单独补报。只有匹配且已在本机保留的服务器回执才能确认成功。
 /// </summary>
 public sealed class SubmissionSyncService(
     IStudentApi api, StudentExamRuntime runtime, DeviceRecord device, TimeProvider? timeProvider = null,
@@ -26,6 +27,7 @@ public sealed class SubmissionSyncService(
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _roundGate = new(1, 1);
+    private readonly SemaphoreSlim _uploadsGate = new(1, 1);
     private readonly SemaphoreSlim _wake = new(0, 1);
     private readonly object _sync = new();
     private TaskCompletionSource _idle = CompletedSource();
@@ -64,6 +66,7 @@ public sealed class SubmissionSyncService(
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
         var clockTask = SynchronizeClockAsync(linked.Token);
+        var uploadsTask = RunUploadsAsync(linked.Token);
         runtime.SynchronizationStateChanged += OnRuntimeStateChanged;
         runtime.SubmissionRetryRequested += OnSubmissionRetryRequested;
         try
@@ -80,7 +83,7 @@ public sealed class SubmissionSyncService(
             runtime.SynchronizationStateChanged -= OnRuntimeStateChanged;
             runtime.SubmissionRetryRequested -= OnSubmissionRetryRequested;
             linked.Cancel();
-            try { await clockTask.ConfigureAwait(false); }
+            try { await Task.WhenAll(clockTask, uploadsTask).ConfigureAwait(false); }
             catch (OperationCanceledException) when (linked.IsCancellationRequested) { }
             finally { ExitOperation(); }
         }
@@ -115,7 +118,7 @@ public sealed class SubmissionSyncService(
     private async Task KickCoreAsync(CancellationToken ct)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _lifetime.Token);
-        try { await RoundAsync(linked.Token).ConfigureAwait(false); }
+        try { await Task.WhenAll(RoundAsync(linked.Token), UploadRoundAsync(linked.Token)).ConfigureAwait(false); }
         finally { ExitOperation(); }
     }
 
@@ -125,10 +128,8 @@ public sealed class SubmissionSyncService(
         try
         {
             ct.ThrowIfCancellationRequested();
-            // 补报：失焦事件与复核确认先于进度/交卷处理；已确认回执后仍继续清空发件箱。
-            var uploadsPending = await FlushUploadsAsync(ct).ConfigureAwait(false);
             if (_phase is SubmissionSyncPhase.Confirmed or SubmissionSyncPhase.Blocked)
-                return uploadsPending ? RetryInterval : Timeout.InfiniteTimeSpan;
+                return Timeout.InfiniteTimeSpan;
             // 固定答卷不恢复编辑。保留原载荷，由服务器在同一事务中核对连续保留本设备的裁决。
             if (runtime.FixedSubmission is { } fixedRecord)
                 return await SyncFixedAsync(fixedRecord, ct).ConfigureAwait(false);
@@ -159,20 +160,81 @@ public sealed class SubmissionSyncService(
         finally { _roundGate.Release(); }
     }
 
+    private async Task RunUploadsAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            var pending = await UploadRoundAsync(ct).ConfigureAwait(false);
+            await Task.Delay(pending ? RetryInterval : ProgressInterval, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> UploadRoundAsync(CancellationToken ct)
+    {
+        await _uploadsGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (runtime.UploadStorage is not { } storage) return false;
+            var uploads = await storage.Store.LoadUploadsAsync(storage.Key, 200, ct).ConfigureAwait(false);
+            if (uploads.Count == 0) return false;
+            if (runtime.Manager.Participation is not { } participant) return true;
+            var context = new AnswerSessionContext(participant.ParticipationId, participant.EntryVersion,
+                participant.AuthorizationVersion, runtime.Manager.Descriptor?.PaperVersion ?? 0, device.DeviceId);
+            return await FlushUploadsAsync(api, storage.Store, storage.Key, context, uploads, ct).ConfigureAwait(false);
+        }
+        catch (Exception error) when (!ct.IsCancellationRequested && IsUploadError(error))
+        {
+            // Keep the outbox for retry. Its network status cannot change an answer or receipt.
+            return true;
+        }
+        finally { _uploadsGate.Release(); }
+    }
+
+    // The exam page closes as soon as a final receipt is saved. On the selection page,
+    // retry its remaining records under the same server, candidate and device, including after a restart.
+    public static async Task<bool> RetryConfirmedUploadsAsync(IStudentApi api, ILocalStateStore store,
+        DeviceRecord device, StudentSessionResult session, CancellationToken ct)
+    {
+        if (device.ServerId is not { Length: > 0 } serverId || device.DeviceId != session.DeviceId) return false;
+        var pending = false;
+        foreach (var examId in session.ExamIds)
+        {
+            ct.ThrowIfCancellationRequested();
+            var candidateId = session.CandidateIdsByExam?.GetValueOrDefault(examId) ?? session.Candidate.CandidateId;
+            var key = new LocalStateKey(serverId, examId, candidateId);
+            try
+            {
+                var uploads = await store.LoadUploadsAsync(key, 200, ct).ConfigureAwait(false);
+                if (uploads.Count == 0) continue;
+                var submission = await store.LoadFixedSubmissionAsync(key, ct).ConfigureAwait(false);
+                if (submission?.Receipt is not { } receipt || receipt.ExamId != examId || receipt.CandidateId != candidateId ||
+                    submission.DeviceId != device.DeviceId || receipt.ParticipationId != submission.ParticipationId) continue;
+                var context = new AnswerSessionContext(receipt.ParticipationId, submission.EntryVersion,
+                    submission.AuthorizationVersion, submission.PaperVersion, device.DeviceId);
+                pending |= await FlushUploadsAsync(api, store, key, context, uploads, ct).ConfigureAwait(false);
+            }
+            catch (Exception error) when (!ct.IsCancellationRequested && IsUploadError(error)) { pending = true; }
+        }
+        return pending;
+    }
+
+    private static bool IsUploadError(Exception error) => error is HttpRequestException or IOException or
+        InvalidOperationException or TimeoutException or OperationCanceledException or UnauthorizedAccessException or
+        System.Data.Common.DbException or System.Text.Json.JsonException;
+
     /// <summary>
     /// 发件箱补报：失焦事件批量上报（按事件幂等），复核确认逐版本上报（按版本幂等）。
     /// 明确的不可重试拒绝视为服务端终态：删除记录不再重发；临时失败保留待下轮。
     /// 返回是否仍有未确认记录。
     /// </summary>
-    private async Task<bool> FlushUploadsAsync(CancellationToken ct)
+    private static async Task<bool> FlushUploadsAsync(IStudentApi api, ILocalStateStore store, LocalStateKey key,
+        AnswerSessionContext context, IReadOnlyList<PendingUploadRecord> uploads, CancellationToken ct)
     {
-        var uploads = await runtime.LoadPendingUploadsAsync(200, ct).ConfigureAwait(false);
-        if (uploads.Count == 0) return false;
-
-        var examId = runtime.Manager.ExamId;
-        var candidateId = runtime.Manager.CandidateId;
-        var participation = runtime.Manager.Participation;
-        var paperVersion = runtime.Manager.Descriptor?.PaperVersion ?? 0;
+        async Task DeleteUploadQuietlyAsync(string id)
+        {
+            try { await store.DeleteUploadAsync(key, id, ct).ConfigureAwait(false); }
+            catch (Exception error) when (!ct.IsCancellationRequested && IsUploadError(error)) { }
+        }
 
         var focusPayloads = new List<StudentExamRuntime.PendingFocusEventPayload>();
         var focusIds = new List<string>();
@@ -194,36 +256,32 @@ public sealed class SubmissionSyncService(
             catch (System.Text.Json.JsonException)
             {
                 // 损坏载荷无法被服务器接受，删除以免永久阻塞其余补报。
-                await DeleteUploadQuietlyAsync(item.ItemId, ct).ConfigureAwait(false);
+                await DeleteUploadQuietlyAsync(item.ItemId).ConfigureAwait(false);
             }
         }
 
-        if (focusPayloads.Count > 0 && participation is { } current &&
-            !string.IsNullOrWhiteSpace(examId) && !string.IsNullOrWhiteSpace(candidateId) && paperVersion > 0)
+        if (focusPayloads.Count > 0)
         {
-            var request = new ReportFocusEventsRequest(RequestIds.New(), examId, candidateId,
-                current.ParticipationId, current.EntryVersion, device.DeviceId, current.AuthorizationVersion,
-                paperVersion, focusPayloads.GroupBy(payload => payload.EventId, StringComparer.Ordinal)
+            if (context.PaperVersion < 1) return true;
+            var request = new ReportFocusEventsRequest(RequestIds.New(), key.ExamId, key.CandidateId,
+                context.ParticipationId, context.EntryVersion, context.DeviceId!, context.AuthorizationVersion,
+                context.PaperVersion, focusPayloads.GroupBy(payload => payload.EventId, StringComparer.Ordinal)
                     .Select(group => group.MaxBy(payload => payload.DurationMilliseconds)!)
                     .Select(payload => new ReportedFocusLossEvent(
                     payload.EventId, payload.LostAt, payload.RegainedAt, payload.DurationMilliseconds)).ToArray());
             var response = await api.ReportFocusEventsAsync(request, ct).ConfigureAwait(false);
             var receipt = response?.Result;
             var accepted = response is { IsSuccess: true } && receipt is not null &&
-                receipt.ExamId == examId && receipt.CandidateId == candidateId &&
-                receipt.ParticipationId == current.ParticipationId && receipt.PaperVersion == paperVersion &&
+                receipt.ExamId == key.ExamId && receipt.CandidateId == key.CandidateId &&
+                receipt.ParticipationId == context.ParticipationId && receipt.PaperVersion == context.PaperVersion &&
                 receipt.AcceptedEventIds is not null &&
                 new HashSet<string>(receipt.AcceptedEventIds, StringComparer.Ordinal)
                     .SetEquals(request.Events.Select(item => item.EventId));
             if (accepted || IsDefinitiveRejection(response?.Error))
             {
                 foreach (var id in focusIds)
-                    await DeleteUploadQuietlyAsync(id, ct).ConfigureAwait(false);
+                    await DeleteUploadQuietlyAsync(id).ConfigureAwait(false);
             }
-        }
-        else if (focusPayloads.Count > 0)
-        {
-            return true; // 授权元组尚未就绪，保留待报。
         }
 
         foreach (var item in uploads)
@@ -239,33 +297,25 @@ public sealed class SubmissionSyncService(
             }
             catch (System.Text.Json.JsonException)
             {
-                await DeleteUploadQuietlyAsync(item.ItemId, ct).ConfigureAwait(false);
+                await DeleteUploadQuietlyAsync(item.ItemId).ConfigureAwait(false);
                 continue;
             }
-            if (participation is not { } reviewParticipation || string.IsNullOrWhiteSpace(examId)) return true;
             var request = new Exam.Contracts.Versioning.ConfirmPaperReviewRequest(
-                examId, reviewParticipation.ParticipationId, payload.PaperVersion, payload.RequestId,
-                device.DeviceId, reviewParticipation.EntryVersion, reviewParticipation.AuthorizationVersion);
+                key.ExamId, context.ParticipationId, payload.PaperVersion, payload.RequestId,
+                context.DeviceId!, context.EntryVersion, context.AuthorizationVersion);
             var response = await api.ConfirmPaperReviewAsync(
-                examId, reviewParticipation.ParticipationId, request, ct).ConfigureAwait(false);
+                key.ExamId, context.ParticipationId, request, ct).ConfigureAwait(false);
             if (response is { IsSuccess: true } || IsDefinitiveRejection(response?.Error))
-                await DeleteUploadQuietlyAsync(item.ItemId, ct).ConfigureAwait(false);
+                await DeleteUploadQuietlyAsync(item.ItemId).ConfigureAwait(false);
             else
                 return true;
         }
 
-        return await runtime.LoadPendingUploadsAsync(1, ct).ConfigureAwait(false) is { Count: > 0 };
+        return await store.LoadUploadsAsync(key, 1, ct).ConfigureAwait(false) is { Count: > 0 };
     }
 
     private static bool IsDefinitiveRejection(ApiError? error) =>
         error is { Retryable: false } && error.Code != ErrorCodes.ServiceRecovering;
-
-    private async Task DeleteUploadQuietlyAsync(string itemId, CancellationToken ct)
-    {
-        try { await runtime.DeletePendingUploadAsync(itemId, ct).ConfigureAwait(false); }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-        catch (Exception) { /* 删除失败时下轮幂等重试；服务器按标识去重 */ }
-    }
 
     private async Task<TimeSpan> SyncProgressAsync(CancellationToken ct)
     {
@@ -464,6 +514,7 @@ public sealed class SubmissionSyncService(
         // 等所有循环和已接纳的 Kick（包括正在排队者）退出后才释放同步原语。
         await idle.ConfigureAwait(false);
         _roundGate.Dispose();
+        _uploadsGate.Dispose();
         _wake.Dispose();
         _lifetime.Dispose();
     }

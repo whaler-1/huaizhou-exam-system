@@ -24,6 +24,7 @@ public sealed class StudentPresenceReporter(IStudentPresenceApi api, TimeProvide
     private StudentPresenceState? _saved;
     private long _sequence;
     private long _savedAt;
+    private long? _lastFailure;
     private bool _replaced;
 
     public string? Error { get; private set; }
@@ -33,7 +34,8 @@ public sealed class StudentPresenceReporter(IStudentPresenceApi api, TimeProvide
         await _gate.WaitAsync(ct);
         try
         {
-            if (_replaced) return;
+            if (_replaced || !disconnect && _lastFailure is { } failure &&
+                _time.GetElapsedTime(failure) < TimeSpan.FromSeconds(5)) return;
             if (_lease is null)
             {
                 // 回执丢失时使用相同请求重试，不重复增加服务端代次。
@@ -43,7 +45,8 @@ public sealed class StudentPresenceReporter(IStudentPresenceApi api, TimeProvide
                     throw new InvalidOperationException("服务器返回的设备连接回执不匹配。");
                 _lease = lease;
             }
-            if (!disconnect && state == _saved && _time.GetElapsedTime(_savedAt) < TimeSpan.FromSeconds(60)) return;
+            if (!disconnect && _lastFailure is null && state == _saved &&
+                _time.GetElapsedTime(_savedAt) < TimeSpan.FromSeconds(60)) return;
             var request = new UpdateDevicePresenceRequest(_lease.ConnectionId, _lease.Generation, checked(++_sequence),
                 state.SessionId, state.ExamId, state.Page, state.CurrentQuestionId,
                 state.InstalledPaperVersion, state.DownloadState, state.Recovering, disconnect);
@@ -54,12 +57,14 @@ public sealed class StudentPresenceReporter(IStudentPresenceApi api, TimeProvide
                 throw new InvalidOperationException("服务器返回的设备状态回执不匹配。");
             _saved = state;
             _savedAt = _time.GetTimestamp();
+            _lastFailure = null;
             Error = null;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception error) when (error is System.Net.Http.HttpRequestException or InvalidOperationException or
             System.IO.IOException or TimeoutException or OperationCanceledException)
         {
+            _lastFailure = _time.GetTimestamp();
             Error = _replaced ? "本机状态连接已被替换，请联系监考人员核对。已保存答案仍保留。" :
                 "设备状态暂未送达考务端，正在重试。请留意答题区的保存提示。";
         }

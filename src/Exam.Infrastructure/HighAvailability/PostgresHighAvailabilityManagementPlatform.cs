@@ -10,6 +10,7 @@ using Exam.Contracts.ServiceManagement;
 using Exam.Domain.Common;
 using Exam.Infrastructure.Postgres.HighAvailability;
 using Exam.Infrastructure.Postgres.Resources;
+using Exam.Infrastructure.Security;
 using Exam.Infrastructure.ServiceManagement;
 using Npgsql;
 
@@ -56,7 +57,8 @@ public sealed partial class PostgresHighAvailabilityManagementPlatform : IHighAv
         IStartupReadinessProbe? localMaterials = null, IExternalProcessRunner? processes = null,
         IManagedBusinessHost? business = null, IManagedBusinessHost? postgres = null, TimeProvider? time = null,
         Action? verifyDeployment = null, Action<string, Exception>? recordProbeFailure = null,
-        Func<FailoverDeploymentSelection?>? readSelection = null, IStartupReadinessProbe? stoppedMaterials = null)
+        Func<FailoverDeploymentSelection?>? readSelection = null, IStartupReadinessProbe? stoppedMaterials = null,
+        ServerCertificateSource? localCertificate = null)
     {
         if (options.Nodes.Count is < 1 or > 2 || !options.Nodes.ContainsKey(options.LocalNodeId) ||
             options.Nodes.Any(p => p.Key != p.Value.NodeId || string.IsNullOrWhiteSpace(p.Key) || p.Key.Length > 200 ||
@@ -84,13 +86,15 @@ public sealed partial class PostgresHighAvailabilityManagementPlatform : IHighAv
             if (new ScmWindowsServiceControl().GetBinaryPath(options.PostgresServiceName) != BuildPostgresServiceCommand(options))
                 throw new IOException("SCM 数据库服务的实际启动命令与受控数据目录不一致，禁止重建。");
         });
-        _stoppedMaterials = stoppedMaterials ?? new CompositeStartupReadinessProbe([
-            new NodeCertificateStartupReadinessProbe(Local.CertificateThumbprint),
+        localCertificate ??= new ServerCertificateSource(Local.CertificateThumbprint);
+        var localKeys = new CompositeStartupReadinessProbe([
+            new NodeCertificateStartupReadinessProbe(localCertificate),
             new ConfirmationMaterialReadinessProbe(StateSource(Local),
-                new CertificateStorePackageKeyUnwrapper(Local.NodeId,
-                    new Exam.Infrastructure.Security.ServerCertificateSource(Local.CertificateThumbprint))),
+                new CertificateStorePackageKeyUnwrapper(Local.NodeId, localCertificate))]);
+        _stoppedMaterials = stoppedMaterials ?? new CompositeStartupReadinessProbe([localKeys,
             new PostgresWalArchiveReadinessProbe(Local.ConnectionString, options)]);
-        _localMaterials = localMaterials ?? _stoppedMaterials;
+        // A single-node installation has no peer credential. Inspect its own key and resource revision.
+        _localMaterials = localMaterials ?? (options.Nodes.Count == 1 ? localKeys : _stoppedMaterials);
     }
 
     private async Task<(ServerDeploymentState State, bool Recovery, string System, string Database, int Timeline)?> ReadAsync(

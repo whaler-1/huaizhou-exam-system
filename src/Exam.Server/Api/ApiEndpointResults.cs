@@ -3,6 +3,7 @@ using Exam.Application.Participation;
 using Exam.Contracts.Activation;
 using Exam.Contracts.Commands;
 using Exam.Contracts.Common;
+using Exam.Contracts.Operators;
 using Exam.Contracts.Participation;
 using Exam.Contracts.Submissions;
 using Exam.Contracts.Versioning;
@@ -26,6 +27,8 @@ internal static class ApiEndpointResults
         else if (value is ConnectedStudentSessionResult login)
             value = (T)(object)(login with
                 { Device = login.Device with { Topology = StudentFailoverConfiguration.Read(configuration) } });
+        else if (value is OperatorSession session)
+            value = (T)(object)(session with { ServerNodes = StudentFailoverConfiguration.Read(configuration)?.Nodes ?? [] });
         return Results.Json(
             Envelope(context, configuration, correlationId, value, null),
             statusCode: statusCode);

@@ -91,6 +91,7 @@ foreach ($client in @('admin', 'student')) {
 }
 Copy-Item -LiteralPath (Join-Path $repository '部署指南.md') -Destination (Join-Path $destination '部署指南.md')
 foreach ($package in @('server', 'admin', 'student')) {
+    Copy-ReleaseFile '部署指南.md' $package
     $zip = Join-Path $destination ("Exam.$package-win-x64.zip")
     [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $destination $package), $zip)
 }

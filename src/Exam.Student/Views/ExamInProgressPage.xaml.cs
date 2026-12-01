@@ -92,7 +92,7 @@ public partial class ExamInProgressPage : UserControl
         InitializeComponent();
         DataContext = App.Services.Session;
 
-        _sync = new SubmissionSyncService(App.Services.Api, runtime, device, clock: App.Services.Clock, focus: _focus);
+        _sync = new SubmissionSyncService(App.Services.Api, runtime, device, focus: _focus);
         _sync.StatusChanged += OnSyncStatusChanged;
 
         // 在线更新：编排器状态与切换结果驱动提示横幅与复核记录。
@@ -196,7 +196,6 @@ public partial class ExamInProgressPage : UserControl
         {
             // 失焦留痕：该段失焦写入本地发件箱；复焦立即触发同步回合补报。
             _ = PersistAndReportFocusAsync(_focus.Snapshot().LastOrDefault());
-            _ = KickSyncAfterRefocusAsync();
         }
         RefreshFocusStatus();
     }
@@ -212,14 +211,6 @@ public partial class ExamInProgressPage : UserControl
         }
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
         catch (Exception) { /* 留痕失败由运行时错误状态呈现，不影响作答 */ }
-        finally { RefreshStatus(); }
-    }
-
-    private async Task KickSyncAfterRefocusAsync()
-    {
-        try { await _sync.KickAsync(_lifetime.Token); }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception) { /* 补报失败由同步服务自身状态行呈现并按周期重试 */ }
         finally { RefreshStatus(); }
     }
 
