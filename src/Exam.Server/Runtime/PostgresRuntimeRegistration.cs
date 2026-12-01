@@ -261,11 +261,9 @@ public sealed class PostgresReadinessProbe(
         {
             if (capacity is not null && await capacity.CheckAsync(cancellationToken) is { } capacityFailure)
                 return (false, capacityFailure);
-            await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
-            await using var command = new NpgsqlCommand(
-                "SELECT migration_name FROM exam.schema_migrations;",
-                connection);
             var applied = new HashSet<string>(StringComparer.Ordinal);
+            // Return the migration connection to the pool before the active-node query.
+            await using (var command = dataSource.CreateCommand("SELECT migration_name FROM exam.schema_migrations;"))
             await using (var reader = await command.ExecuteReaderAsync(cancellationToken))
             {
                 while (await reader.ReadAsync(cancellationToken))

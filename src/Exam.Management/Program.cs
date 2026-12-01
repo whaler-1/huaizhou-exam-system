@@ -74,7 +74,7 @@ public static class ManagementEntryPoint
             };
             var journal = new FileManagementOperationStore(Required("Management:OperationDirectory"));
             return new(serverId, nodeId, new PostgresHighAvailabilityManagementPlatform(options,
-                provider.GetRequiredService<HttpClient>(), localMaterials: new RunningBusinessMaterialProbe(
+                provider.GetRequiredService<HttpClient>(), localMaterials: nodes.Count == 1 ? null : new RunningBusinessMaterialProbe(
                     provider.GetRequiredService<HttpClient>(), new Uri(nodes[nodeId].BusinessHttpsUrl),
                     serverId, nodeId, CurrentEpoch, () => configuration["Confirmation:PeerToken"] ?? ""),
                 recordProbeFailure: (observedNode, error) =>
@@ -84,7 +84,9 @@ public static class ManagementEntryPoint
                     new ProtectedRuntimeLogWriter(Path.Combine(Required("Management:OperationDirectory"), "management-runtime.jsonl"), "management")
                         .Write("Exam.Management.Database." + (observedNode == nodeId ? "Local." : "Peer.") + kind,
                             kind == "AuthenticationFailed" ? "Error" : "Warning", 7002);
-                }, readSelection: () => FileFailoverDeploymentSelection.ReadConfigured(k => configuration[k], serverId, nodeId)),
+                }, readSelection: () => FileFailoverDeploymentSelection.ReadConfigured(k => configuration[k], serverId, nodeId),
+                localCertificate: new ServerCertificateSource(nodes[nodeId].CertificateThumbprint,
+                    SelectedConfiguration("PackageSecurity:CertificatePath"), SelectedConfiguration("PackageSecurity:CertificatePassword"))),
                 journal, new SystemClock());
         });
         builder.Services.AddSingleton(provider => CreateRuntime(provider.GetRequiredService<HttpClient>(),

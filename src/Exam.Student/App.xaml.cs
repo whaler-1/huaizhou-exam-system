@@ -241,6 +241,7 @@ public sealed class AppServices
 
     public async Task StopPresenceAsync()
     {
+        if (!_presenceEnabled) return;
         _presenceEnabled = false;
         _presenceTimer.Stop();
         if (_presenceRuntime is not null) _presenceRuntime.StateChanged -= OnPresenceRuntimeChanged;

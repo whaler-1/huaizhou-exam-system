@@ -170,13 +170,6 @@ public sealed partial class StudentExamRuntime
         }
     }
 
-    internal Task<IReadOnlyList<PendingUploadRecord>> LoadPendingUploadsAsync(int limit, CancellationToken ct = default) =>
-        localState is not null && _localKey is not null
-            ? localState.LoadUploadsAsync(_localKey, limit, ct)
-            : Task.FromResult<IReadOnlyList<PendingUploadRecord>>(Array.Empty<PendingUploadRecord>());
-
-    internal Task<StoreWriteResult> DeletePendingUploadAsync(string itemId, CancellationToken ct = default) =>
-        localState is not null && _localKey is not null
-            ? localState.DeleteUploadAsync(_localKey, itemId, ct)
-            : Task.FromResult(StoreWriteResult.Fail("本地存储尚未初始化，不能删除上报记录。"));
+    internal (ILocalStateStore Store, LocalStateKey Key)? UploadStorage =>
+        localState is not null && _localKey is not null ? (localState, _localKey) : null;
 }

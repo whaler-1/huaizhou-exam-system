@@ -120,7 +120,9 @@ public static class BusinessConfirmationRegistration
             StartupMaterialsReady = () => provider.GetRequiredService<BusinessRecoveryGuard>().Snapshot.MaterialsReady
         });
         services.AddSignalR(options => options.AddFilter<ConfirmationHubFilter>());
-        if (!isolatedTestRuntime) services.AddHostedService<ReplicaMaintenanceWorker>();
+        var singleNode = configuration.GetSection("HighAvailability:RequiredNodeIds").Get<string[]>() is [var onlyNode] &&
+            onlyNode == identity.NodeId && string.IsNullOrWhiteSpace(configuration["Confirmation:StandbyHttpsUrl"]);
+        if (!isolatedTestRuntime && !singleNode) services.AddHostedService<ReplicaMaintenanceWorker>();
         string Resources() => Exam.Infrastructure.ServiceManagement.FileRecoveryDeploymentSelection.ResolveResources(
             key => configuration[key], identity.ServerId, identity.NodeId, identity.ServerEpoch)
             ?? throw new InvalidOperationException("持久确认缺少受保护资源配置。");

@@ -487,6 +487,8 @@ public partial class WaitingExamPage : UserControl
             RefreshState();
             return;
         }
+        MaybeRetryArbitration();
+        MaybeRecoverUnlock();
         if (!App.Services.Clock.IsSynchronized)
         {
             CountdownText.Text = "正在同步时间…";
@@ -496,9 +498,6 @@ public partial class WaitingExamPage : UserControl
         var scheduledStart = _runtime?.Manager.OverriddenScheduledStart ?? _exam.ScheduledStart;
         var remain = scheduledStart - App.Services.Clock.UtcNow;
         CountdownText.Text = remain > TimeSpan.Zero ? $"距开考 {remain:hh\\:mm\\:ss}" : "已到开考时间，请等待试题解锁";
-        // 经过计划起止时间不会自行触发开考、结束、解锁或参试状态变化。
-        MaybeRetryArbitration();
-        MaybeRecoverUnlock();
     }
 
     private async Task RefreshScheduleAsync()
@@ -531,7 +530,7 @@ public partial class WaitingExamPage : UserControl
             manager.CurrentPhase is ExamPackageManager.Phase.Unlocked or ExamPackageManager.Phase.Revoked or ExamPackageManager.Phase.Withdrawn ||
             manager.Participation?.BusinessState is not (ParticipationBusinessState.Waiting or ParticipationBusinessState.Answering)) return;
         var start = manager.OverriddenScheduledStart ?? _exam.ScheduledStart;
-        if (!manager.ExamStarted && App.Services.Clock.UtcNow < start) return;
+        if (!manager.ExamStarted && (!App.Services.Clock.IsSynchronized || App.Services.Clock.UtcNow < start)) return;
         if (_unlockRetryCountdown > 0) { _unlockRetryCountdown--; return; }
         _unlockRetryCountdown = 5;
         _ = RecoverUnlockAsync(runtime);

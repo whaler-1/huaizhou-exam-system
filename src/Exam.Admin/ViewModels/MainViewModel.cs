@@ -460,7 +460,6 @@ public sealed partial class ConnectionViewModel : BindableBase
         try
         {
             await _api.LoginAsync(BuildServerAddress(), Username, Password);
-            await _api.CheckConnectionAsync();
         }
         catch (Exception error) when (BusinessUnavailable(error) && LoginManagementRecoveryAsync is not null)
         {

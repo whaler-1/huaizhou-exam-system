@@ -1,3 +1,5 @@
+using Exam.Contracts.Activation;
+
 namespace Exam.Contracts.Operators;
 
 /// <summary>
@@ -27,7 +29,11 @@ public sealed record OperatorAccount(
 public sealed record RegisterOperatorResult(OperatorAccount Account);
 
 /// <summary>登录成功后的会话。令牌只在本次响应中出现，服务器只保存其哈希。</summary>
-public sealed record OperatorSession(string Token, OperatorAccount Account);
+public sealed record OperatorSession(string Token, OperatorAccount Account)
+{
+    // Older business servers omit this field. An empty list means no topology is configured.
+    public IReadOnlyList<ActivatedServerNode>? ServerNodes { get; init; }
+}
 
 public sealed record SetOperatorStatusRequest(string Username, OperatorStatus Status);
 

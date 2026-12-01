@@ -1,6 +1,7 @@
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Exam.Contracts.Activation;
 using Exam.Contracts.Common;
 using Exam.Contracts.Operators;
 
@@ -37,17 +38,18 @@ public sealed partial class AdminApiClient
                 authenticated = envelope;
             }, routes, useCurrentRoutes: false);
         EnsureCurrentConnection(generation);
+        if (session.Account is not { Status: OperatorStatus.Active } account ||
+            !string.Equals(account.Username, username.Trim(), StringComparison.OrdinalIgnoreCase))
+            throw new System.IO.InvalidDataException("登录回执中的考务账号与本次登录不一致。");
         _trustedRoutes = routes;
         Configure(address.AbsoluteUri, session.Token, session.Account.Username);
         _serverId = authenticated!.ServerId; _nodeId = authenticated.NodeId; _serverEpoch = authenticated.ServerEpoch;
         _account = session.Account;
         var authenticatedGeneration = Generation;
-        // Route discovery is optional metadata after this node has authenticated us.
-        // A transient discovery failure must not turn a usable login into a failure.
-        try { await LearnRoutesAsync(cancellationToken); }
-        catch (HttpRequestException) { }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { }
-        catch (AdminApiException error) when ((int)error.StatusCode >= 500 && error.Code.StartsWith("HTTP_", StringComparison.Ordinal)) { }
+        if (session.ServerNodes is { Count: > 0 } nodes)
+            RememberRoutes(new ActivatedServerTopology(authenticated.ServerId, nodes));
+        else if (session.ServerNodes is null)
+            await LearnRoutesAsync(cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureCurrentConnection(authenticatedGeneration);
         return session.Account;

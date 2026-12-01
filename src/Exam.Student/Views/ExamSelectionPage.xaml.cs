@@ -52,9 +52,22 @@ public partial class ExamSelectionPage : UserControl
         {
             RefreshCurrentTime();
             _clockTimer.Start();
+            _ = RetryConfirmedUploadsAsync();
             await LoadExamsAsync();
         };
         Unloaded += (_, _) => { _clockTimer.Stop(); _lifetime.Cancel(); };
+    }
+
+    private async Task RetryConfirmedUploadsAsync()
+    {
+        if (App.Services.Session.LoginResult is not { } session || App.Services.Device is not { } device) return;
+        try
+        {
+            while (await SubmissionSyncService.RetryConfirmedUploadsAsync(App.Services.Api, App.Services.LocalState,
+                device, session, _lifetime.Token))
+                await Task.Delay(TimeSpan.FromSeconds(20), _lifetime.Token);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     }
 
     private void RefreshCurrentTime()
