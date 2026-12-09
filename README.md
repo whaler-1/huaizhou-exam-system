@@ -39,4 +39,4 @@ dotnet build Huaizhou.ExamSystem.sln --no-restore --configuration Release
 
 正式目录及 GitHub 只包含正式源码；根解决方案和远端流程只构建正式项目。测试工具、测试计划和完整测试解决方案仅保留在本地 exam-system-test 目录，具体位置及同步规则见[本地同步说明](docs/local-debug.md)。测试输出保存在测试目录的忽略目录中，原有报告及同步备份继续保留。
 
-[系统架构](docs/architecture.md)、[数据契约](docs/system-contracts.md)和[界面规范](docs/gui-spec.md)供维护与故障排查使用。真实试卷、答案、考生资料、连接配置及私钥不提交仓库。
+[系统架构](docs/architecture.md)、[数据契约](docs/system-contracts.md)和[界面规范](docs/gui-spec.md)供维护与故障排查使用。真实试卷、答案、考生资料、连接配置及私钥不提交仓库。......
